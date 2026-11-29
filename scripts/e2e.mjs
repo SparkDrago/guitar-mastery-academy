@@ -742,6 +742,28 @@ test('lyrics: a vocals XML imports with the song and shows synced in Play mode',
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
+test('lyrics: added later to a song already in the library', async (b) => {
+  const page = await newPage(b);
+  await importFiles(page, [{ name: 'demo_lead.xml', mimeType: 'text/xml', buffer: Buffer.from(arrangementXml('Lead')) }]);
+  await page.getByTestId('import-preview').waitFor({ timeout: 20000 });
+  await page.getByTestId('import-save').click();
+  await page.getByTestId('import-open-play').click();
+  await page.getByText('No lyrics for this song yet.').waitFor();
+  // A file without vocals is refused with an explanation.
+  await page.getByTestId('play-lyrics-file').setInputFiles({ name: 'other.xml', mimeType: 'text/xml', buffer: Buffer.from('<song/>') });
+  await page.getByText('No lyrics found').waitFor();
+  const vocals = '<vocals count="2"><vocal time="3.6" note="60" length="0.6" lyric="Later"/><vocal time="4.3" note="60" length="0.6" lyric="words+"/></vocals>';
+  await page.getByTestId('play-lyrics-file').setInputFiles({ name: 'demo_vocals.xml', mimeType: 'text/xml', buffer: Buffer.from(vocals) });
+  await page.getByText('2 timed vocal cues', { exact: true }).waitFor();
+  expect((await libraryRecords(page))[0].arrangements.every((a) => a.song.lyrics?.length === 2), 'saved with the song');
+  const sw = page.getByRole('switch', { name: 'Score with the microphone' });
+  if ((await sw.getAttribute('aria-checked')) === 'true') await sw.click();
+  await page.getByTestId('play-start').click();
+  await page.waitForFunction(() => /Later words/.test(document.querySelector('[data-testid=play-lyrics]')?.textContent ?? ''), null, { timeout: 12000 });
+  await page.getByTestId('play-exit').click();
+  expect(page.errors.length === 0, page.errors.join('\n'));
+});
+
 test('importer: encrypted and damaged archives report which component is blocking', async (b) => {
   const page = await newPage(b);
   const files = [

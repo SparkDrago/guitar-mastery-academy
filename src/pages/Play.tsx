@@ -9,11 +9,11 @@ import {
   LuMaximize, LuPlay, LuPause, LuX, LuUpload, LuMusic, LuTrash2, LuRepeat, LuMic, LuMicOff, LuFileMusic, LuRotateCcw, LuTrophy, LuInfo, LuVolume2, LuLayers2,
 } from 'react-icons/lu';
 import {
-  allNotes, fretWindow, midiOfNote, songFromTabScore,
-  type PlaySong, type SongEvent,
+  allNotes, fretWindow, lyricsFromRocksmithVocalsXml, midiOfNote, songFromTabScore,
+  type PlaySong, type SongEvent, type SongLyric,
 } from '@gma/notation';
 import { PlayScorer, type Exercise, type PlayStats } from '@gma/learning';
-import { convertWem } from '@gma/importer';
+import { convertWem, songFromRocksmithSng } from '@gma/importer';
 import { chroma as chromaOf, yin } from '@gma/audio';
 import { reverseChordLookup, pcName } from '@gma/theory';
 import { useAllExercises, useStudent } from '@/lib/hooks';
@@ -189,6 +189,27 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
     await onChanged();
     store.toast('Recording attached', `${f.name} will play with “${lib.title}”. Adjust the sync offset if the notes run early or late.`, 'success');
   };
+  const attachLyrics = async (f: File) => {
+    if (source.kind !== 'imported') return;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let lyrics: SongLyric[] = [];
+    let problem = '';
+    if (/\.sng$/i.test(f.name)) {
+      const r = await songFromRocksmithSng(bytes, 'vocals', f.name);
+      lyrics = r.lyrics ?? r.song?.lyrics ?? [];
+      problem = r.errors.join(' ');
+    } else {
+      lyrics = lyricsFromRocksmithVocalsXml(new TextDecoder().decode(bytes));
+    }
+    if (!lyrics.length) {
+      store.toast('No lyrics found', problem || `${f.name} has no timed vocals. Use the song's *_vocals.xml (or *_vocals.sng) file.`, 'warning');
+      return;
+    }
+    const lib = source.lib;
+    await library.put({ ...lib, arrangements: lib.arrangements.map((a) => ({ ...a, song: { ...a.song, lyrics } })), updatedAt: nowIso() });
+    await onChanged();
+    store.toast('Lyrics added', `${lyrics.length} timed vocal cues from ${f.name} will show while “${lib.title}” plays.`, 'success');
+  };
   const saveOffset = async (v: number) => {
     setOffset(v);
     if (source.kind === 'imported') await library.put({ ...source.lib, sync: { ...source.lib.sync, offset: v, method: 'manual' } });
@@ -226,6 +247,17 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
                 <input type="file" accept="audio/*,.ogg,.mp3,.wav,.m4a,.flac,.wem" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attachAudio(f); }} data-testid="play-audio" />
               </label>
               <span className="truncate text-xs text-ink-400">{source.lib.audio?.name ?? 'Without audio, a click and guide tones play instead.'}</span>
+            </div>
+          </Field>
+        )}
+        {source.kind === 'imported' && (
+          <Field label="Lyrics" hint={song.lyrics?.length ? undefined : 'Songs imported before lyrics support have none: add the song\'s *_vocals.xml (or *_vocals.sng), or import the package again.'}>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 text-sm text-ink-100 hover:bg-ink-700">
+                <LuFileMusic size={14} /> {song.lyrics?.length ? 'Replace lyrics' : 'Add lyrics'}
+                <input type="file" accept=".xml,.sng" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attachLyrics(f); }} data-testid="play-lyrics-file" />
+              </label>
+              <span className="text-xs text-ink-400">{song.lyrics?.length ? `${song.lyrics.length} timed vocal cues` : 'No lyrics for this song yet.'}</span>
             </div>
           </Field>
         )}
