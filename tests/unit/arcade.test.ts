@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ChordSiege, EchoFlyer, FretHopper, NoteTracker, ScaleGuardians, ScaleSprint, SkipShot, StrumTracker, chromaHasChord, dynamicsHeight, scaleRun,
+  ARCADE_MISSIONS, ChordSiege, EchoFlyer, FretHopper, NoteTracker, ScaleGuardians, ScaleSprint, SkipShot, StrumTracker,
+  arcadeAccuracy, arcadeRank, chromaHasChord, dynamicsHeight, scaleRun,
   type ArcadeFrame,
 } from '@gma/learning';
 
@@ -175,4 +176,16 @@ test('Chord Siege: strum the attacker’s chord; one zap per strum', () => {
   const idle = new ChordSiege({ chords: [C], seed: 1 });
   run(idle, silence(0, 60));
   assert.equal(idle.stats.over, true);
+});
+
+test('Arcade progression: ranks, accuracy, and missions', () => {
+  assert.equal(arcadeRank('fret-hopper', 500), 'D');
+  assert.equal(arcadeRank('fret-hopper', 1200), 'C');
+  assert.equal(arcadeRank('fret-hopper', 3500), 'B');
+  assert.equal(arcadeRank('fret-hopper', 7000), 'A');
+  assert.equal(arcadeRank('fret-hopper', 15000), 'S');
+  assert.equal(arcadeAccuracy({ hits: 18, misses: 2 }), 90);
+  assert.equal(arcadeAccuracy({ hits: 0, misses: 0 }), 0);
+  const sampleStats = { score: 7000, combo: 0, bestCombo: 18, hits: 30, misses: 2, lives: 0, level: 4, over: true };
+  assert.equal(ARCADE_MISSIONS['fret-hopper'].filter((m) => m.check(sampleStats)).length, 3);
 });

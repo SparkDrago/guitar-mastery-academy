@@ -14,6 +14,8 @@
 
 export type ArcadeGameId = 'fret-hopper' | 'skip-shot' | 'scale-sprint' | 'scale-guardians' | 'echo-flyer' | 'chord-siege';
 
+export type ArcadeRank = 'S' | 'A' | 'B' | 'C' | 'D';
+
 export interface ArcadeFrame {
   /** Seconds since the game started. */
   t: number;
@@ -32,6 +34,8 @@ export interface ArcadeEvent {
   x?: number;
   y?: number;
   text?: string;
+  /** Points awarded on a hit event. */
+  points?: number;
 }
 
 export interface ArcadeStats {
@@ -44,6 +48,72 @@ export interface ArcadeStats {
   level: number;
   over: boolean;
 }
+
+export interface ArcadeMission {
+  id: string;
+  label: string;
+  check: (s: ArcadeStats) => boolean;
+}
+
+/** Per-game score thresholds for C / B / A / S ranks. */
+export const ARCADE_RANK_THRESHOLDS: Record<ArcadeGameId, [number, number, number, number]> = {
+  'fret-hopper': [1000, 3000, 6500, 12000],
+  'skip-shot': [800, 2500, 5500, 10000],
+  'scale-sprint': [150, 400, 800, 1400],
+  'scale-guardians': [1000, 3000, 6500, 12000],
+  'echo-flyer': [600, 1800, 3800, 7000],
+  'chord-siege': [1000, 3000, 6500, 12000],
+};
+
+/** Compute letter rank (D..S) for a finished run. */
+export function arcadeRank(id: ArcadeGameId, score: number): ArcadeRank {
+  const [c, b, a, s] = ARCADE_RANK_THRESHOLDS[id];
+  if (score >= s) return 'S';
+  if (score >= a) return 'A';
+  if (score >= b) return 'B';
+  if (score >= c) return 'C';
+  return 'D';
+}
+
+/** 0..100 accuracy percentage for a run. */
+export function arcadeAccuracy(stats: Pick<ArcadeStats, 'hits' | 'misses'>): number {
+  const total = stats.hits + stats.misses;
+  return total > 0 ? Math.round((stats.hits / total) * 100) : 0;
+}
+
+/** Three tiered progression missions per game. */
+export const ARCADE_MISSIONS: Record<ArcadeGameId, ArcadeMission[]> = {
+  'fret-hopper': [
+    { id: 'fh-lvl3', label: 'Reach Level 3', check: (s) => s.level >= 3 },
+    { id: 'fh-combo15', label: '15+ note streak', check: (s) => s.bestCombo >= 15 },
+    { id: 'fh-score6k', label: 'Score 6,500+ (Rank A)', check: (s) => s.score >= 6500 },
+  ],
+  'skip-shot': [
+    { id: 'ss-lvl3', label: 'Reach Level 3 (+16 bpm)', check: (s) => s.level >= 3 },
+    { id: 'ss-combo16', label: '16+ clean skips in a row', check: (s) => s.bestCombo >= 16 },
+    { id: 'ss-score5k', label: 'Score 5,500+ (Rank A)', check: (s) => s.score >= 5500 },
+  ],
+  'scale-sprint': [
+    { id: 'sp-lvl2', label: 'Complete 2 full scale laps', check: (s) => s.level >= 3 },
+    { id: 'sp-combo20', label: '20+ scale notes without a slip', check: (s) => s.bestCombo >= 20 },
+    { id: 'sp-dist800', label: 'Outrun to 800m+ (Rank A)', check: (s) => s.score >= 800 },
+  ],
+  'scale-guardians': [
+    { id: 'sg-lvl3', label: 'Survive to Level 3 (patterns)', check: (s) => s.level >= 3 },
+    { id: 'sg-combo15', label: '15+ invader streak', check: (s) => s.bestCombo >= 15 },
+    { id: 'sg-score6k', label: 'Score 6,500+ (Rank A)', check: (s) => s.score >= 6500 },
+  ],
+  'echo-flyer': [
+    { id: 'ef-lvl3', label: 'Reach Level 3', check: (s) => s.level >= 3 },
+    { id: 'ef-combo10', label: 'Clear 10 gates in a row', check: (s) => s.bestCombo >= 10 },
+    { id: 'ef-score3k', label: 'Score 3,800+ (Rank A)', check: (s) => s.score >= 3800 },
+  ],
+  'chord-siege': [
+    { id: 'cs-lvl3', label: 'Hold the gate to Level 3', check: (s) => s.level >= 3 },
+    { id: 'cs-combo12', label: '12+ chord changes in a row', check: (s) => s.bestCombo >= 12 },
+    { id: 'cs-score6k', label: 'Score 6,500+ (Rank A)', check: (s) => s.score >= 6500 },
+  ],
+};
 
 /** Deterministic PRNG (mulberry32), so a seed reproduces a game. */
 export function arcadeRng(seed: number): () => number {
@@ -151,6 +221,11 @@ abstract class Engine {
     this.stats.lives = lives;
   }
 
+  /** True when the player is on a hot streak (×3+ multiplier). */
+  get fever(): boolean {
+    return this.stats.combo >= 20;
+  }
+
   /** Advance to frame time and react to the frame. Returns events raised in this step. */
   step(f: ArcadeFrame): ArcadeEvent[] {
     if (this.stats.over) return [];
@@ -168,8 +243,9 @@ abstract class Engine {
     s.hits++;
     s.combo++;
     s.bestCombo = Math.max(s.bestCombo, s.combo);
-    s.score += Math.round(points * comboMultiplier(s.combo));
-    this.events.push({ kind: 'hit', t: this.t, x, y, text });
+    const awarded = Math.round(points * comboMultiplier(s.combo));
+    s.score += awarded;
+    this.events.push({ kind: 'hit', t: this.t, x, y, text: text ?? `+${awarded}`, points: awarded });
   }
 
   protected miss(x?: number, y?: number, loseLife = true, text?: string) {
@@ -188,7 +264,7 @@ abstract class Engine {
 
   protected levelUp() {
     this.stats.level++;
-    this.events.push({ kind: 'level', t: this.t, text: `Level ${this.stats.level}` });
+    this.events.push({ kind: 'level', t: this.t, text: `LEVEL ${this.stats.level}` });
   }
 
   end() {
@@ -235,7 +311,7 @@ export class FretHopper extends Engine {
     this.spawnIn -= dt;
     if (this.spawnIn <= 0 && this.targets.length < 4) { this.spawn(); this.spawnIn = this.spawnEvery; }
     for (const tg of this.targets) tg.x -= dt / this.crossTime;
-    for (const tg of this.targets.filter((x) => x.x <= 0)) { this.targets = this.targets.filter((x) => x !== tg); this.miss(0, tg.y, true, `${tg.fret}`); }
+    for (const tg of this.targets.filter((x) => x.x <= 0)) { this.targets = this.targets.filter((x) => x !== tg); this.miss(0, tg.y, true, `Fret ${tg.fret}`); }
     const note = this.notes.push(f);
     if (note === null || this.stats.over) return;
     // The target closest to escaping with this pitch.
@@ -310,8 +386,12 @@ export class SkipShot extends Engine {
   }
 
   protected advance(_dt: number, f: ArcadeFrame) {
+    const n = this.o.tuning.length;
     for (const q of this.queue) {
-      if (!q.done && this.t > q.due + this.beat * 0.5) { q.done = true; this.miss(undefined, undefined, true, 'late'); }
+      if (!q.done && this.t > q.due + this.beat * 0.5) {
+        q.done = true;
+        this.miss(0.3, (n - 1 - q.string + 0.5) / n, true, 'Late');
+      }
     }
     const note = this.notes.push(f);
     const cur = this.current;
@@ -319,7 +399,8 @@ export class SkipShot extends Engine {
       if (note === cur.midi) {
         cur.done = true;
         const err = Math.abs(this.t - cur.due);
-        this.hit(err < this.beat * 0.15 ? 150 : 100, undefined, undefined, err < this.beat * 0.15 ? 'Perfect' : 'Good');
+        const y = (n - 1 - cur.string + 0.5) / n;
+        this.hit(err < this.beat * 0.15 ? 150 : 100, 0.3, y, err < this.beat * 0.15 ? 'PERFECT!' : 'GOOD');
         if (this.stats.hits % 8 === 0) { this.bpm = Math.min(200, this.bpm + 8); this.levelUp(); }
       } else this.wrong();
     }
@@ -368,7 +449,7 @@ export class ScaleSprint extends Engine {
     this.distance += this.speed * dt;
     this.chaser += this.chaserSpeed * dt;
     this.stats.score = Math.round(this.distance);
-    if (this.gap <= 0) { this.stats.lives = 0; this.events.push({ kind: 'miss', t: this.t, text: 'Caught' }); this.end(); return; }
+    if (this.gap <= 0) { this.stats.lives = 0; this.events.push({ kind: 'miss', t: this.t, x: 0.5, y: 0.78, text: 'CAUGHT!' }); this.end(); return; }
     const note = this.notes.push(f);
     if (note === null) return;
     if (note === this.next) {
@@ -376,7 +457,7 @@ export class ScaleSprint extends Engine {
       this.index++;
       const s = this.stats;
       s.hits++; s.combo++; s.bestCombo = Math.max(s.bestCombo, s.combo);
-      this.events.push({ kind: 'hit', t: this.t });
+      this.events.push({ kind: 'hit', t: this.t, x: 0.5, y: 0.74, text: s.combo >= 10 && s.combo % 5 === 0 ? 'TURBO!' : undefined });
       if (this.index % this.o.run.length === 0) { this.laps++; this.levelUp(); }
     } else {
       this.speed *= this.o.scalePcs.includes(((note % 12) + 12) % 12) ? 0.75 : 0.5;
@@ -454,7 +535,7 @@ export class ScaleGuardians extends Engine {
     v.progress++;
     if (v.progress >= v.pcs.length) {
       this.invaders = this.invaders.filter((x) => x !== v);
-      this.hit(80 + 40 * v.pcs.length + Math.round((1 - v.y) * 40), (v.lane + 0.5) / this.lanes, v.y);
+      this.hit(80 + 40 * v.pcs.length + Math.round((1 - v.y) * 40), (v.lane + 0.5) / this.lanes, 0.08 + v.y * 0.76);
       if (this.stats.hits % 8 === 0) this.levelUp();
     }
   }
@@ -463,7 +544,7 @@ export class ScaleGuardians extends Engine {
     this.shield = Math.max(0, this.shield - n);
     this.stats.combo = 0;
     this.stats.misses++;
-    this.events.push({ kind: 'miss', t: this.t, x: lane !== undefined ? (lane + 0.5) / this.lanes : undefined, y: 1 });
+    this.events.push({ kind: 'miss', t: this.t, x: lane !== undefined ? (lane + 0.5) / this.lanes : 0.5, y: 0.88, text: `-${n}%` });
     if (this.shield <= 0) { this.stats.lives = 0; this.end(); }
   }
 
@@ -534,9 +615,9 @@ export class EchoFlyer extends Engine {
       if (!g.passed && g.x <= this.flyerX) {
         g.passed = true;
         if (Math.abs(this.height - g.center) <= g.gap / 2) {
-          this.hit(100, this.flyerX, this.height);
+          this.hit(100, this.flyerX, 1 - this.height);
           if (this.stats.hits % 6 === 0) this.levelUp();
-        } else this.miss(this.flyerX, this.height, true, this.height > g.center ? 'Too loud' : 'Too soft');
+        } else this.miss(this.flyerX, 1 - this.height, true, this.height > g.center ? 'Too loud' : 'Too soft');
       }
     }
     this.gates = this.gates.filter((g) => g.x > -0.1);
@@ -571,14 +652,14 @@ export class ChordSiege extends Engine {
     this.spawnIn -= dt;
     if (this.spawnIn <= 0 && this.attackers.length < 5) { this.spawn(); this.spawnIn = this.spawnEvery; }
     for (const a of this.attackers) a.x -= dt / this.marchTime;
-    for (const a of this.attackers.filter((x) => x.x <= 0)) { this.attackers = this.attackers.filter((x) => x !== a); this.miss(0, (a.lane + 0.5) / 3, true, a.chord.name); }
+    for (const a of this.attackers.filter((x) => x.x <= 0)) { this.attackers = this.attackers.filter((x) => x !== a); this.miss(0.11, 0.42 + a.lane * 0.2, true, a.chord.name); }
     if (this.stats.over) return;
     const c = this.strums.push(f);
     if (!c) return;
     const target = this.attackers.filter((a) => chromaHasChord(c, a.chord.pcs)).sort((a, b) => a.x - b.x)[0];
     if (target) {
       this.attackers = this.attackers.filter((x) => x !== target);
-      this.hit(120 + Math.round(target.x * 60), target.x, (target.lane + 0.5) / 3, target.chord.name);
+      this.hit(120 + Math.round(target.x * 60), 0.12 + target.x * 0.85, 0.42 + target.lane * 0.2, target.chord.name);
       if (this.stats.hits % 8 === 0) this.levelUp();
     } else this.wrong();
   }
