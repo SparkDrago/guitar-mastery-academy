@@ -19,6 +19,7 @@ import { store } from '@/lib/store';
 import { useStudent } from '@/lib/hooks';
 import { Link, useDocumentTitle } from '@/lib/router';
 import { Badge, Button, Callout, Card, Field, PageHeader, ProgressBar, Select } from '@/components/ui';
+import { CustomsForgeSearch } from '@/components/CustomsForge';
 import { drawHighway } from '@/components/highway';
 
 const ACCEPT = '.psarc,.xml,.ogg,.oga,.wav,.mp3,.flac,.m4a,.json,.hsan,.gp,.gpx,.gp3,.gp4,.gp5,.zip,.sng,.wem,.bnk,.dds,.png,.jpg,.jpeg,.webp,audio/*,image/*';
@@ -236,6 +237,8 @@ export function ImportPage() {
           </label>
         </div>
       </div>
+
+      <CustomsForgeSearch />
 
       {error && <Callout tone="warn" title="The import stopped">{error}</Callout>}
 

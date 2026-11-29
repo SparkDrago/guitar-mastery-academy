@@ -23,6 +23,7 @@ import { MicInput, click, getContext, micErrorMessage, pluck, type MicError } fr
 import { library, type LibraryArrangement, type LibrarySong } from '@/lib/idb';
 import { chordNameReport, withChordNames, type ChordNameMode } from '@/lib/chordNames';
 import { activeLyricLine, buildLyricLines } from '@/lib/lyrics';
+import { FindOnCustomsForge } from '@/components/CustomsForge';
 import { navigate, useDocumentTitle, useLocation } from '@/lib/router';
 import { Badge, Button, Callout, Card, Empty, Field, Modal, PageHeader, Segmented, Select, Stepper, Toggle } from '@/components/ui';
 import { HBars } from '@/components/charts';
@@ -344,6 +345,11 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
         {!!song.lyrics?.length && <Badge tone="ok">lyrics</Badge>}
         {best && <Badge tone="warn"><LuTrophy size={10} /> best {Math.round(best.accuracy * 100)}%</Badge>}
       </div>
+      {source.kind === 'imported' && (
+        <div className="-mt-2 mb-4 text-xs text-ink-400">
+          Other versions or arrangements: <FindOnCustomsForge query={[source.lib.artist, source.lib.title].filter(Boolean).join(' ')} className="text-xs" testId="play-customsforge" />
+        </div>
+      )}
       <div className="space-y-4">
         {source.kind === 'imported' && source.lib.arrangements.length > 1 && (
           <Field label="Arrangement">
