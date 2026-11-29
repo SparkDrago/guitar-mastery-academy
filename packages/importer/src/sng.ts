@@ -142,14 +142,18 @@ async function decryptAndInflateSng(raw: Uint8Array): Promise<Uint8Array> {
 }
 
 export async function songFromRocksmithSng(raw: Uint8Array, id: string, path: string): Promise<SngImportResult> {
-  const warnings: string[] = [];
   let buf: Uint8Array;
   try {
     buf = await decryptAndInflateSng(raw);
   } catch (e) {
-    return { song: null, warnings, errors: [(e as Error).message] };
+    return { song: null, warnings: [], errors: [(e as Error).message] };
   }
+  return songFromSngPayload(buf, id, path);
+}
 
+/** Parse a decrypted, decompressed SNG payload. */
+export function songFromSngPayload(buf: Uint8Array, id: string, path: string): SngImportResult {
+  const warnings: string[] = [];
   const r = new BinReader(buf);
 
   // 1. BPMs (16 bytes each)
@@ -235,9 +239,10 @@ export async function songFromRocksmithSng(raw: Uint8Array, id: string, path: st
     phraseIters.push({ phraseId, startTime, nextPhraseTime });
   }
 
-  // 7. PhraseExtraInfo (12 bytes each)
+  // 7. PhraseExtraInfoByLevel (16 bytes each: i32 phraseId, i32 difficulty, i32 empty,
+  //    u8 levelJump, i16 redundant, u8 padding)
   const peiCount = r.u32();
-  r.skip(peiCount * 12);
+  r.skip(peiCount * 16);
 
   // 8. NLinkedDifficulty
   const nldCount = r.u32();
