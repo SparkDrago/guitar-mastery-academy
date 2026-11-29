@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  LuMaximize, LuPlay, LuPause, LuX, LuUpload, LuMusic, LuTrash2, LuRepeat, LuMic, LuMicOff, LuFileMusic, LuRotateCcw, LuTrophy, LuInfo, LuVolume2, LuLayers2,
+  LuMaximize, LuPlay, LuPause, LuX, LuUpload, LuMusic, LuTrash2, LuRepeat, LuMic, LuMicOff, LuFileMusic, LuRotateCcw, LuTrophy, LuInfo, LuVolume2, LuLayers2, LuImage,
 } from 'react-icons/lu';
 import {
   allNotes, fretWindow, lyricsFromRocksmithVocalsXml, midiOfNote, songFromTabScore,
@@ -52,6 +52,110 @@ const writeJson = (k: string, v: unknown) => { try { localStorage.setItem(k, JSO
 
 const chordNamer = (pcs: number[], bass: number) => reverseChordLookup(pcs, { bassPc: bass, max: 1 })[0]?.symbol ?? '';
 
+const FALLBACK_GRADIENTS = [
+  'from-[#3b2f63] via-[#211a3b] to-[#110d24]',
+  'from-[#5c2c4a] via-[#2c1729] to-[#140b18]',
+  'from-[#1f4a59] via-[#132b38] to-[#0b1621]',
+  'from-[#523924] via-[#2b1e15] to-[#140e0b]',
+  'from-[#284c3d] via-[#162b24] to-[#0b1714]',
+  'from-[#4b2b5e] via-[#271636] to-[#120b1c]',
+];
+
+function fallbackGradientFor(seed: string): string {
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) | 0;
+  return FALLBACK_GRADIENTS[Math.abs(h) % FALLBACK_GRADIENTS.length];
+}
+
+function SongTile({ lib, active, onClick }: { lib: LibrarySong; active: boolean; onClick: () => void }) {
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let url: string | null = null;
+    let alive = true;
+    setCoverUrl(null);
+    if (lib.cover?.key) {
+      void library.getCover(lib.cover.key).then((blob) => {
+        if (!alive || !blob) return;
+        url = URL.createObjectURL(blob);
+        setCoverUrl(url);
+      });
+    }
+    return () => {
+      alive = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [lib.cover?.key]);
+
+  const best = bestOf(lib);
+  const grad = fallbackGradientFor(`${lib.artist}|${lib.title}`);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      data-testid="play-song-tile"
+      className={cx(
+        'group relative aspect-square w-full overflow-hidden rounded-xl text-left transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-300',
+        active
+          ? 'ring-2 ring-accent-400 ring-offset-2 ring-offset-ink-900 shadow-lg shadow-accent-500/20'
+          : 'ring-1 ring-white/10 hover:ring-white/30 hover:scale-[1.015]',
+      )}
+    >
+      {coverUrl ? (
+        <img
+          src={coverUrl}
+          alt=""
+          className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+        />
+      ) : (
+        <div className={cx('absolute inset-0 bg-gradient-to-br', grad)}>
+          <div className="absolute inset-0 flex items-center justify-center opacity-15">
+            <LuMusic size={56} className="text-white" />
+          </div>
+        </div>
+      )}
+
+      <span className="sr-only">
+        {lib.title}, {lib.artist || 'Unknown artist'}: {lib.arrangements.length > 1 ? `${lib.arrangements.length} arrangements (${lib.arrangements.map((a) => a.label).join(', ')})` : lib.arrangements[0].label}
+        {lib.audio ? ', audio attached' : ', no audio'}{best ? `, best ${Math.round(best * 100)}%` : ''}
+      </span>
+      {/* Top status badges */}
+      <div className="pointer-events-none absolute inset-x-2 top-2 flex items-start justify-between gap-1">
+        <span className="inline-flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white/90 backdrop-blur-sm">
+          {lib.arrangements.length > 1 ? (
+            <><LuLayers2 size={10} /> {lib.arrangements.length}</>
+          ) : (
+            lib.arrangements[0].label
+          )}
+        </span>
+        <div className="flex items-center gap-1">
+          {lib.audio && (
+            <span className="grid h-5 w-5 place-items-center rounded-md bg-black/60 text-[#35d08a] backdrop-blur-sm" title="Audio attached">
+              <LuVolume2 size={11} />
+            </span>
+          )}
+          {best && (
+            <span className="inline-flex items-center gap-0.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#f2c230] backdrop-blur-sm">
+              <LuTrophy size={9} /> {Math.round(best * 100)}%
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom scrim + artist & bold uppercase title */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-2.5 pb-2.5 pt-10 text-center">
+        <div className="truncate text-[11px] font-medium text-white/85 drop-shadow">
+          {lib.artist || 'Unknown artist'}
+        </div>
+        <div className="line-clamp-2 text-xs font-extrabold uppercase leading-tight tracking-wide text-white drop-shadow sm:text-[13px]">
+          {lib.title}
+        </div>
+      </div>
+    </button>
+  );
+}
+
 export function PlayPage() {
   useDocumentTitle('Play');
   const exercises = useAllExercises();
@@ -65,7 +169,7 @@ export function PlayPage() {
     const list = await library.list();
     setImported(list);
     setPersistent(await library.persistent());
-    // Keep the selection pointing at fresh records (offset, audio, best score).
+    // Keep the selection pointing at fresh records (offset, audio, cover, best score).
     setSelected((cur) => {
       if (cur?.kind !== 'imported') return cur;
       const lib = list.find((x) => x.id === cur.lib.id);
@@ -99,18 +203,14 @@ export function PlayPage() {
             {imported.length === 0 ? (
               <Empty title="No imported songs yet" body="Import PSARC archives, Rocksmith arrangement XMLs with their OGG/WAV audio, Guitar Pro 7/8 files or Guitar Mastery song files." icon={<LuFileMusic size={22} />} action={<Button onClick={goImport}><LuUpload size={14} /> Import songs</Button>} />
             ) : (
-              <ul className="grid gap-2 sm:grid-cols-2" data-testid="play-imported">
+              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4" data-testid="play-imported">
                 {imported.map((lib) => (
                   <li key={lib.id}>
-                    <button type="button" onClick={() => setSelected({ kind: 'imported', lib, arr: lib.arrangements[0] })} className={cx('w-full rounded-xl px-4 py-3 text-left transition-colors', selected?.kind === 'imported' && selected.lib.id === lib.id ? 'bg-accent-500/15 ring-1 ring-accent-500/50' : 'bg-ink-800 hover:bg-ink-700')}>
-                      <div className="truncate font-medium text-ink-50">{lib.title}</div>
-                      <div className="truncate text-xs text-ink-400">{lib.artist || 'Unknown artist'} · {lib.arrangements.map((a) => a.label).join(' / ')} · {lib.arrangements[0].song.tuning.name}</div>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {lib.arrangements.length > 1 ? <Badge><LuLayers2 size={10} /> {lib.arrangements.length} arrangements</Badge> : <Badge>{allNotes(lib.arrangements[0].song).length} notes</Badge>}
-                        {lib.audio ? <Badge tone="ok"><LuVolume2 size={10} /> audio</Badge> : <Badge>no audio</Badge>}
-                        {bestOf(lib) && <Badge tone="warn"><LuTrophy size={10} /> {Math.round(bestOf(lib)! * 100)}%</Badge>}
-                      </div>
-                    </button>
+                    <SongTile
+                      lib={lib}
+                      active={selected?.kind === 'imported' && selected.lib.id === lib.id}
+                      onClick={() => setSelected({ kind: 'imported', lib, arr: lib.arrangements[0] })}
+                    />
                   </li>
                 ))}
               </ul>
@@ -189,6 +289,18 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
     await onChanged();
     store.toast('Recording attached', `${f.name} will play with “${lib.title}”. Adjust the sync offset if the notes run early or late.`, 'success');
   };
+  const attachCover = async (picked: File) => {
+    if (source.kind !== 'imported') return;
+    const lib = source.lib;
+    // A new key per cover, so tiles showing the old image reload it.
+    const key = uid('cover');
+    await library.putCover(key, picked);
+    await library.put({ ...lib, cover: { key, type: picked.type || 'image/jpeg' }, updatedAt: nowIso() });
+    const old = lib.cover?.key;
+    if (old && !(await library.list()).some((x) => x.id !== lib.id && x.cover?.key === old)) await library.removeCover(old);
+    await onChanged();
+    store.toast('Cover art updated', `Updated album art for “${lib.title}”.`, 'success');
+  };
   const attachLyrics = async (f: File) => {
     if (source.kind !== 'imported') return;
     const bytes = new Uint8Array(await f.arrayBuffer());
@@ -247,6 +359,17 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
                 <input type="file" accept="audio/*,.ogg,.mp3,.wav,.m4a,.flac,.wem" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attachAudio(f); }} data-testid="play-audio" />
               </label>
               <span className="truncate text-xs text-ink-400">{source.lib.audio?.name ?? 'Without audio, a click and guide tones play instead.'}</span>
+            </div>
+          </Field>
+        )}
+        {source.kind === 'imported' && (
+          <Field label="Cover art">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 text-sm text-ink-100 hover:bg-ink-700">
+                <LuImage size={14} /> {source.lib.cover ? 'Replace cover' : 'Add cover'}
+                <input type="file" accept="image/png,image/jpeg,image/webp,image/*" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void attachCover(f); }} data-testid="play-cover" />
+              </label>
+              <span className="text-xs text-ink-400">{source.lib.cover ? 'Album cover saved on this device.' : 'PSARC imports extract cover art automatically.'}</span>
             </div>
           </Field>
         )}

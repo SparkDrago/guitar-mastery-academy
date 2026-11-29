@@ -21,7 +21,7 @@ import { Link, useDocumentTitle } from '@/lib/router';
 import { Badge, Button, Callout, Card, Field, PageHeader, ProgressBar, Select } from '@/components/ui';
 import { drawHighway } from '@/components/highway';
 
-const ACCEPT = '.psarc,.xml,.ogg,.oga,.wav,.mp3,.flac,.m4a,.json,.hsan,.gp,.gpx,.gp3,.gp4,.gp5,.zip,.sng,.wem,.bnk,audio/*';
+const ACCEPT = '.psarc,.xml,.ogg,.oga,.wav,.mp3,.flac,.m4a,.json,.hsan,.gp,.gpx,.gp3,.gp4,.gp5,.zip,.sng,.wem,.bnk,.dds,.png,.jpg,.jpeg,.webp,audio/*,image/*';
 
 interface DraftSync {
   offset: number;
@@ -147,6 +147,12 @@ export function ImportPage() {
         await library.putAudio(key, au.blob);
         audio = { key, name: au.name, size: au.size, type: au.mime, duration: s.sync.audioDuration, fingerprint: au.fingerprint, preview: au.preview };
       }
+      let cover: LibrarySong['cover'] = target?.cover ?? null;
+      if (s.draft.cover) {
+        const coverKey = uid('cover');
+        await library.putCover(coverKey, s.draft.cover.blob);
+        cover = { key: coverKey, type: s.draft.cover.mime };
+      }
       const title = s.title.trim() || 'Untitled';
       const artist = s.artist.trim();
       const rec: LibrarySong = {
@@ -156,6 +162,7 @@ export function ImportPage() {
           return { id: arrId, label: a.label, role: a.role, song: { ...a.song, id: arrId, title, artist }, hash: a.hash, sourcePath: a.path, best: target?.arrangements.find((x) => x.hash === a.hash)?.best };
         }),
         audio,
+        cover,
         sync: { offset: s.sync.offset, method: s.sync.method, confidence: s.sync.confidence, audioDuration: s.sync.audioDuration, songLength: s.draft.songLength, note: s.sync.message },
         source: { kind: 'import', files: s.draft.origins },
         fingerprint: s.fingerprint,
@@ -166,6 +173,10 @@ export function ImportPage() {
       if (target?.audio && target.audio.key !== audio?.key) {
         const others = (await library.list()).some((x) => x.id !== id && x.audio?.key === target.audio!.key);
         if (!others) await library.removeAudio(target.audio.key);
+      }
+      if (target?.cover && target.cover.key !== cover?.key) {
+        const others = (await library.list()).some((x) => x.id !== id && x.cover?.key === target.cover!.key);
+        if (!others) await library.removeCover(target.cover.key);
       }
       try { void navigator.storage?.persist?.(); } catch { /* best effort */ }
       update(s.draft.id, (x) => ({ ...x, saving: false, saved: id, duplicate: rec }));
@@ -294,6 +305,14 @@ function SongPreview({ s, audioMap, onChange, onAudio, onSave, onRedetect }: {
   onChange: (fn: (s: DraftState) => DraftState) => void; onAudio: (key: string | null) => void; onSave: (mode: 'new' | 'replace') => void; onRedetect: () => void;
 }) {
   const [arrKey, setArrKey] = useState(s.draft.arrangements[0].key);
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!s.draft.cover) { setCoverUrl(null); return; }
+    const url = URL.createObjectURL(s.draft.cover.blob);
+    setCoverUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [s.draft.cover]);
+
   const arr = s.draft.arrangements.find((a) => a.key === arrKey) ?? s.draft.arrangements[0];
   const audio = s.audioKey ? audioMap.get(s.audioKey) ?? null : null;
   const setOffset = (v: number) => onChange((x) => ({ ...x, sync: { ...x.sync, offset: Math.round(Math.max(-10, Math.min(10, v)) * 1000) / 1000, method: 'manual' } }));
@@ -302,9 +321,14 @@ function SongPreview({ s, audioMap, onChange, onAudio, onSave, onRedetect }: {
 
   return (
     <Card title="Preview" subtitle={s.draft.origins.join(', ')} data-testid="import-preview">
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field label="Title"><input className="input" value={s.title} onChange={(e) => onChange((x) => ({ ...x, title: e.target.value }))} data-testid="import-title" /></Field>
-        <Field label="Artist"><input className="input" value={s.artist} onChange={(e) => onChange((x) => ({ ...x, artist: e.target.value }))} data-testid="import-artist" /></Field>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+        {coverUrl && (
+          <img src={coverUrl} alt={`${s.title} cover`} className="h-24 w-24 shrink-0 rounded-xl object-cover ring-1 ring-white/10" />
+        )}
+        <div className="grid flex-1 gap-4 md:grid-cols-2">
+          <Field label="Title"><input className="input" value={s.title} onChange={(e) => onChange((x) => ({ ...x, title: e.target.value }))} data-testid="import-title" /></Field>
+          <Field label="Artist"><input className="input" value={s.artist} onChange={(e) => onChange((x) => ({ ...x, artist: e.target.value }))} data-testid="import-artist" /></Field>
+        </div>
       </div>
 
       <div className="mt-4">

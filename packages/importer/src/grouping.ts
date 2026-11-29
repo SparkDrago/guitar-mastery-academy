@@ -1,5 +1,5 @@
 /**
- * Groups imported arrangements into songs and pairs them with audio and lyrics.
+ * Groups imported arrangements into songs and pairs them with audio, lyrics, and album art.
  *
  * A "scope" is where items came from: one archive, one selected folder, or
  * the loose files of a selection (scope ""). Inside a package scope,
@@ -50,6 +50,16 @@ export interface LyricHint {
   lyrics: SongLyric[];
 }
 
+export interface ArtHint {
+  scope: string;
+  path: string;
+  name: string;
+  songKey?: string;
+  size: number;
+  blob: Blob;
+  mime: string;
+}
+
 export interface DraftArrangement {
   key: string;
   label: string;
@@ -72,6 +82,8 @@ export interface SongDraft {
   audioKey: string | null;
   /** Audio offered for this song: its own first, then unmatched audio. */
   audioCandidates: string[];
+  /** Extracted album artwork, if found. */
+  cover?: { blob: Blob; name: string; mime: string };
   /** Song length declared by the chart or manifest, seconds. */
   songLength?: number;
   /** End of the last note, seconds. */
@@ -125,13 +137,22 @@ export function nameSimilarity(a: string, b: string): number {
   return inter / new Set([...A, ...B]).size;
 }
 
-interface Bucket { id: string; scope: string; items: ArrangementItem[]; audio: AudioItem[]; meta: SongMeta[]; lyrics?: SongLyric[] }
+interface Bucket {
+  id: string;
+  scope: string;
+  items: ArrangementItem[];
+  audio: AudioItem[];
+  meta: SongMeta[];
+  lyrics?: SongLyric[];
+  art?: ArtHint;
+}
 
 export function groupSongs(
   arrangements: ArrangementItem[],
   audio: AudioItem[],
   hints: MetaHint[],
   lyricHints: LyricHint[] = [],
+  artHints: ArtHint[] = [],
 ): { songs: SongDraft[]; unmatchedAudio: string[] } {
   const buckets = new Map<string, Bucket>();
   const identity = (a: ArrangementItem) => {
@@ -169,6 +190,16 @@ export function groupSongs(
     const target = byKey ?? (inScope.length === 1 ? inScope[0] : undefined);
     if (target && (!target.lyrics || lh.lyrics.length > target.lyrics.length)) {
       target.lyrics = lh.lyrics;
+    }
+  }
+
+  // Album artwork (e.g. album_<songKey>_256.dds) attaches to the matching song bucket, preferring highest resolution.
+  for (const ah of artHints) {
+    const inScope = list.filter((b) => b.scope === ah.scope);
+    const byKey = ah.songKey ? inScope.find((b) => b.items.some((i) => i.meta.songKey === ah.songKey)) : undefined;
+    const target = byKey ?? (inScope.length === 1 ? inScope[0] : undefined);
+    if (target && (!target.art || ah.size > target.art.size)) {
+      target.art = ah;
     }
   }
 
@@ -213,6 +244,7 @@ export function groupSongs(
     if (b.meta.length) notes.push(`Song details from ${b.meta.length} manifest entr${b.meta.length === 1 ? 'y' : 'ies'}.`);
     if (items.length > 1) notes.push(`${items.length} arrangements grouped by ${b.scope ? 'their package' : 'title and artist'}.`);
     if (b.lyrics?.length) notes.push(`Timed lyrics attached (${b.lyrics.length} vocal cues).`);
+    if (b.art) notes.push(`Album artwork attached (${b.art.name}).`);
     if (chosen) notes.push(`Audio: ${chosen.name}${chosen.preview ? ' (a short preview clip — no full recording was found)' : ''}${own.length > 1 ? `; ${own.length - 1} other file(s) available` : ''}.`);
     else notes.push('No audio matched this song. Pick one below or add it later in Play mode.');
     const title = pick('title') ?? items[0].song.title ?? stemOf(items[0].path);
@@ -238,6 +270,7 @@ export function groupSongs(
       })),
       audioKey: chosen?.key ?? null,
       audioCandidates: [...own.map((a) => a.key), ...still.map((a) => a.key)],
+      ...(b.art ? { cover: { blob: b.art.blob, name: b.art.name, mime: b.art.mime } } : {}),
       songLength: pick('songLength'),
       chartEnd: Math.max(0, ...items.map((i) => lastNoteEnd(i.song))),
       origins: [...new Set(items.map((i) => i.origin))],

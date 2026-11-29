@@ -128,7 +128,7 @@ export function roleSummary(role: FileRole): { status: 'import' | 'metadata' | '
     case 'wwise-bank': return { status: 'unsupported', detail: 'Wwise sound bank (playback events for the game’s audio engine). Browsers cannot use it.' };
     case 'sng': return { status: 'import', detail: 'Rocksmith 2014 binary chart (.sng): decrypted and parsed in the browser.' };
     case 'guitar-pro-legacy': return { status: 'unsupported', detail: 'Older Guitar Pro format; save it as .gp (Guitar Pro 7/8) or .gp4 to import.' };
-    case 'image': return { status: 'not-used', detail: 'Artwork or texture: not used by Play mode.' };
+    case 'image': return { status: 'import', detail: 'Album artwork for the song library.' };
     case 'game-data': return { status: 'not-used', detail: 'Game engine data: not needed by Play mode.' };
     case 'other-xml': case 'json': return { status: 'not-used', detail: 'Not a chart or song description this app understands.' };
     default: return { status: 'not-used', detail: 'Unrecognised content.' };

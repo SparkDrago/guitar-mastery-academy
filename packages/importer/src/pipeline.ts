@@ -1,8 +1,8 @@
 /**
  * The import pipeline: classify each input, open archives through their
- * handlers, parse charts, collect audio and song details, then group
- * everything into song drafts. Pure TypeScript with no DOM: it runs in a Web
- * Worker in the app and directly under Node in tests.
+ * handlers, parse charts, collect audio, lyrics, album art and song details,
+ * then group everything into song drafts. Pure TypeScript with no DOM: it runs
+ * in a Web Worker in the app and directly under Node in tests.
  *
  * Every input and every archive entry ends up in the report with a status;
  * nothing is skipped without saying so.
@@ -11,12 +11,13 @@ import { gpTracks, gpifFromGpFile, lyricsFromRocksmithVocalsXml, songFromGpif, s
 import { ArchiveError, findArchiveHandler, type OpenedArchive } from './archives';
 import { blobFingerprint, ImportAborted, readExact, sha256Hex, throwIfAborted, type ByteSource } from './bytes';
 import { classify, isPreviewAudio, roleSummary, SNIFF_BYTES, type Classification } from './classify';
+import { ddsToImageBlob } from './dds';
 import { convertWem, WemUnsupportedError } from './wem';
 import { songFromRocksmithSng } from './sng';
 import { parseGp4 } from './gp4';
-import { groupSongs, type ArrangementItem, type AudioItem, type LyricHint, type MetaHint, type SongDraft } from './grouping';
+import { groupSongs, type ArrangementItem, type ArtHint, type AudioItem, type LyricHint, type MetaHint, type SongDraft } from './grouping';
 import { guessFromFileName, keyFromPath, metaFromArrangementXml, metaFromManifest } from './metadata';
-import { checkArchivePath } from './paths';
+import { checkArchivePath, extOf } from './paths';
 import type { ComponentReport, EntryReport, EntryStatus, Fact } from './types';
 
 export interface ImportInput {
@@ -71,6 +72,11 @@ export interface ImportOptions {
 const TEXT_LIMIT = 64 * 1024 * 1024;
 const decode = (b: Uint8Array) => new TextDecoder('utf-8', { fatal: false }).decode(b).replace(/^\ufeff/, '');
 
+function artKeyFromPath(path: string): string | undefined {
+  const m = /(?:^|\/)album_([a-z0-9_-]+?)(?:_\d+)?\.(?:dds|png|jpe?g|webp)$/i.exec(path);
+  return m ? m[1].toLowerCase() : undefined;
+}
+
 /** Item being handled: a loose file or an archive entry. */
 interface Item {
   path: string;
@@ -88,6 +94,7 @@ interface Collect {
   audio: AudioItem[];
   hints: MetaHint[];
   lyrics: LyricHint[];
+  art: ArtHint[];
   hashes: Map<string, string>;
   seq: number;
 }
@@ -97,7 +104,7 @@ export async function runImport(inputs: ImportInput[], opts: ImportOptions = {})
   const total = Math.max(1, inputs.reduce((s, f) => s + Math.max(1, f.size), 0));
   let done = 0;
   const files: FileReport[] = [];
-  const c: Collect = { arrangements: [], audio: [], hints: [], lyrics: [], hashes: new Map(), seq: 0 };
+  const c: Collect = { arrangements: [], audio: [], hints: [], lyrics: [], art: [], hashes: new Map(), seq: 0 };
   const seen = new Map<string, string>();
 
   for (let i = 0; i < inputs.length; i++) {
@@ -144,7 +151,7 @@ export async function runImport(inputs: ImportInput[], opts: ImportOptions = {})
 
   throwIfAborted(signal);
   opts.onProgress?.({ fileIndex: inputs.length, fileCount: inputs.length, file: '', step: 'Grouping songs', fraction: 1 });
-  const { songs, unmatchedAudio } = groupSongs(c.arrangements, c.audio, c.hints, c.lyrics);
+  const { songs, unmatchedAudio } = groupSongs(c.arrangements, c.audio, c.hints, c.lyrics, c.art);
   return { songs, files, audio: c.audio, unmatchedAudio };
 }
 
@@ -203,9 +210,14 @@ async function importArchive(
     let ecls = classify(e.path, new Uint8Array(0));
     const cache: { bytes: Uint8Array | null } = { bytes: null };
     const getBytes = async () => (cache.bytes ??= await e.read(o.signal));
-    const wanted = (r: string) => ['arrangement-xml', 'sng', 'rs-manifest', 'rs-hsan', 'gma-song', 'json', 'other-xml', 'audio', 'wwise-audio', 'guitar-pro', 'guitar-pro-4', 'unknown'].includes(r);
+    const wanted = (r: string) => ['arrangement-xml', 'sng', 'rs-manifest', 'rs-hsan', 'gma-song', 'json', 'other-xml', 'audio', 'wwise-audio', 'guitar-pro', 'guitar-pro-4', 'image', 'unknown'].includes(r);
     try {
-      if (wanted(ecls.role) && !(ecls.role === 'unknown' && e.size > 1024 * 1024)) {
+      // Skip small 64px/128px Rocksmith album art thumbnails when 256px is standard.
+      if (ecls.role === 'image' && /_(?:64|128)\.dds$/i.test(e.path)) {
+        entries.push({ path: e.path, size: e.size, role: ecls.kind, status: 'not-used', detail: 'Lower-resolution artwork thumbnail; using 256px cover instead.' });
+        continue;
+      }
+      if (wanted(ecls.role) && !(ecls.role === 'unknown' && e.size > 1024 * 1024) && !(ecls.role === 'image' && e.size > 4 * 1024 * 1024)) {
         const b = await getBytes();
         ecls = classify(e.path, b.subarray(0, SNIFF_BYTES));
       }
@@ -312,6 +324,28 @@ async function handleItem(it: Item, cls: Classification, c: Collect, signal?: Ab
       c.hashes.set(hash, it.path);
       c.lyrics.push({ scope: it.scope, path: it.path, songKey: keyFromPath(it.path), lyrics });
       return { status: 'imported', detail: `Lyrics: ${lyrics.length} timed vocal cues.` };
+    }
+    case 'image': {
+      const ext = extOf(it.name);
+      const bytes = await it.bytes();
+      let blob: Blob | null = null;
+      if (ext === 'dds' || (bytes[0] === 0x44 && bytes[1] === 0x44 && bytes[2] === 0x53 && bytes[3] === 0x20)) {
+        blob = await ddsToImageBlob(bytes);
+        if (!blob) return { status: 'not-used', detail: 'Unsupported DDS texture format.' };
+      } else {
+        const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+        blob = it.blob ?? new Blob([bytes as BlobPart], { type: mime });
+      }
+      c.art.push({
+        scope: it.scope,
+        path: it.path,
+        name: it.name,
+        songKey: artKeyFromPath(it.path),
+        size: it.size,
+        blob,
+        mime: blob.type || 'image/png',
+      });
+      return { status: 'imported', detail: `Album artwork (${(blob.size / 1024).toFixed(0)} KB).` };
     }
     case 'arrangement-xml': {
       const text = await textOf();

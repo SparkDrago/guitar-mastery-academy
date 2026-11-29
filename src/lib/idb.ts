@@ -5,9 +5,10 @@
  * they can be large and may contain material licensed to the user only.
  *
  * Schema v2: one record per song in the "library" store, holding every
- * arrangement, the audio reference and the sync settings. Recordings live in
- * the "audio" store under their own key. Version 1 kept one record per
- * arrangement in "songs"; those are migrated on upgrade and left in place.
+ * arrangement, the audio reference, optional cover art reference and sync
+ * settings. Recordings and cover blobs live in the "audio" blob store under
+ * their own keys. Version 1 kept one record per arrangement in "songs";
+ * those are migrated on upgrade and left in place.
  */
 import type { PlaySong } from '@gma/notation';
 
@@ -36,6 +37,11 @@ export interface LibraryAudio {
   preview?: boolean;
 }
 
+export interface LibraryCover {
+  key: string;
+  type: string;
+}
+
 export interface SyncInfo {
   /** Seconds: chartTime = audioTime + offset. */
   offset: number;
@@ -55,6 +61,7 @@ export interface LibrarySong {
   year?: number;
   arrangements: LibraryArrangement[];
   audio: LibraryAudio | null;
+  cover?: LibraryCover | null;
   sync: SyncInfo;
   source: { kind: 'import' | 'legacy'; files: string[] };
   /** Hash over the arrangement hashes: the same song imported twice has the same fingerprint. */
@@ -160,19 +167,23 @@ export const library = {
     if (db) await tx(db, 'library', 'readwrite', (s) => s.put(rec));
     else memory.library.set(rec.id, rec);
   },
-  /** Removes the song, and its recording unless another song uses it. */
+  /** Removes the song, and its recording / cover art unless another song uses them. */
   async remove(id: string): Promise<void> {
     const all = await library.list();
     const song = all.find((s) => s.id === id);
     const key = song?.audio?.key;
     const shared = key ? all.some((s) => s.id !== id && s.audio?.key === key) : true;
+    const coverKey = song?.cover?.key;
+    const coverShared = coverKey ? all.some((s) => s.id !== id && s.cover?.key === coverKey) : true;
     const db = await open();
     if (db) {
       await tx(db, 'library', 'readwrite', (s) => s.delete(id));
       if (!shared && key) await tx(db, 'audio', 'readwrite', (s) => s.delete(key));
+      if (!coverShared && coverKey) await tx(db, 'audio', 'readwrite', (s) => s.delete(coverKey));
     } else {
       memory.library.delete(id);
       if (!shared && key) memory.audio.delete(key);
+      if (!coverShared && coverKey) memory.audio.delete(coverKey);
     }
   },
   async putAudio(key: string, blob: Blob): Promise<void> {
@@ -189,6 +200,15 @@ export const library = {
     const db = await open();
     if (db) await tx(db, 'audio', 'readwrite', (s) => s.delete(key));
     else memory.audio.delete(key);
+  },
+  async putCover(key: string, blob: Blob): Promise<void> {
+    await library.putAudio(key, blob);
+  },
+  async getCover(key: string): Promise<Blob | null> {
+    return library.getAudio(key);
+  },
+  async removeCover(key: string): Promise<void> {
+    await library.removeAudio(key);
   },
   /** A saved song with the same fingerprint, or sharing any arrangement hash. */
   async findDuplicate(fingerprint: string, hashes: string[]): Promise<LibrarySong | null> {

@@ -9,6 +9,7 @@
  */
 import { chromium } from 'playwright';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -761,6 +762,39 @@ test('lyrics: added later to a song already in the library', async (b) => {
   await page.getByTestId('play-start').click();
   await page.waitForFunction(() => /Later words/.test(document.querySelector('[data-testid=play-lyrics]')?.textContent ?? ''), null, { timeout: 12000 });
   await page.getByTestId('play-exit').click();
+  expect(page.errors.length === 0, page.errors.join('\n'));
+});
+
+/** A small solid-colour PNG. */
+function solidPng(w, h, [r, g, b]) {
+  const crc = (buf) => { let c = ~0; for (const x of buf) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const raw = Buffer.alloc((w * 3 + 1) * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set([r, g, b], y * (w * 3 + 1) + 1 + x * 3);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('album art: imported with the song, shown on its Play tile, replaceable', async (b) => {
+  const page = await newPage(b);
+  await importFiles(page, [
+    { name: 'demo_lead.xml', mimeType: 'text/xml', buffer: Buffer.from(arrangementXml('Lead')) },
+    { name: 'cover.png', mimeType: 'image/png', buffer: solidPng(32, 32, [200, 40, 90]) },
+  ]);
+  await page.getByTestId('import-preview').waitFor({ timeout: 20000 });
+  expect(await page.getByTestId('import-preview').locator('img').count() === 1, 'cover previewed before saving');
+  expect((await page.getByTestId('import-files-report').textContent()).includes('Album artwork'), 'report lists the cover');
+  await page.getByTestId('import-save').click();
+  await page.getByTestId('import-open-play').click();
+  const tile = page.getByTestId('play-song-tile').first();
+  await tile.locator('img').waitFor();
+  const shown = await tile.locator('img').evaluate((img) => new Promise((res) => (img.complete ? res(img.naturalWidth) : img.addEventListener('load', () => res(img.naturalWidth)))));
+  expect(shown === 32, `cover image decodes on the tile (${shown})`);
+  expect((await tile.textContent()).includes('no audio'), 'tile describes itself for screen readers');
+  const rec = (await libraryRecords(page))[0];
+  expect(rec.cover?.key && rec.cover.type === 'image/png', 'cover saved with the song');
+  await page.getByTestId('play-cover').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: solidPng(48, 48, [20, 160, 90]) });
+  await page.getByText('Cover art updated').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid=play-song-tile] img')?.naturalWidth === 48, null, { timeout: 5000 });
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 

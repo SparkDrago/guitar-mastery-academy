@@ -128,6 +128,7 @@ declare module 'react-icons/lu' {
   export const LuMusic: Icon;
   export const LuFolderOpen: Icon;
   export const LuLayers2: Icon;
+  export const LuImage: Icon;
   export const LuImport: Icon;
   export const LuFileArchive: Icon;
   export const LuCircleX: Icon;
