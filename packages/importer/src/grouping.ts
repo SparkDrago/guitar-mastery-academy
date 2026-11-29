@@ -1,5 +1,5 @@
 /**
- * Groups imported arrangements into songs and pairs them with audio.
+ * Groups imported arrangements into songs and pairs them with audio and lyrics.
  *
  * A "scope" is where items came from: one archive, one selected folder, or
  * the loose files of a selection (scope ""). Inside a package scope,
@@ -10,7 +10,7 @@
  * only song still missing audio. Audio that matches nothing is kept and
  * offered in every song's audio picker; it is never dropped silently.
  */
-import type { PlaySong } from '@gma/notation';
+import type { PlaySong, SongLyric } from '@gma/notation';
 import type { SongMeta } from './metadata';
 import { stemOf } from './paths';
 
@@ -42,6 +42,13 @@ export interface AudioItem {
 }
 
 export interface MetaHint extends SongMeta { scope: string; path: string }
+
+export interface LyricHint {
+  scope: string;
+  path: string;
+  songKey?: string;
+  lyrics: SongLyric[];
+}
 
 export interface DraftArrangement {
   key: string;
@@ -100,7 +107,7 @@ export function arrangementLabels(names: string[]): string[] {
 }
 
 const STOP = new Set(['lead', 'rhythm', 'bass', 'combo', 'vocals', 'preview', 'audio', 'song', 'track', 'final', 'mix', 'master', 'p', 'm', 'pc', 'mac', 'the', 'a', 'arr', 'xml', 'ogg', 'wav']);
-export const norm = (s: string | undefined) => (s ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+export const norm = (s: string | undefined) => (s ?? '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const tokens = (s: string) => norm(s).split(' ').filter((t) => t && !STOP.has(t) && !/^\d{1,2}$/.test(t));
 
 /** File stem without arrangement or preview suffixes. */
@@ -118,9 +125,14 @@ export function nameSimilarity(a: string, b: string): number {
   return inter / new Set([...A, ...B]).size;
 }
 
-interface Bucket { id: string; scope: string; items: ArrangementItem[]; audio: AudioItem[]; meta: SongMeta[] }
+interface Bucket { id: string; scope: string; items: ArrangementItem[]; audio: AudioItem[]; meta: SongMeta[]; lyrics?: SongLyric[] }
 
-export function groupSongs(arrangements: ArrangementItem[], audio: AudioItem[], hints: MetaHint[]): { songs: SongDraft[]; unmatchedAudio: string[] } {
+export function groupSongs(
+  arrangements: ArrangementItem[],
+  audio: AudioItem[],
+  hints: MetaHint[],
+  lyricHints: LyricHint[] = [],
+): { songs: SongDraft[]; unmatchedAudio: string[] } {
   const buckets = new Map<string, Bucket>();
   const identity = (a: ArrangementItem) => {
     const titleKey = a.meta.title ? `${norm(a.meta.title)}|${norm(a.meta.artist)}` : '';
@@ -147,6 +159,17 @@ export function groupSongs(arrangements: ArrangementItem[], audio: AudioItem[], 
     const byKey = h.songKey ? inScope.find((b) => b.items.some((i) => i.meta.songKey === h.songKey)) : undefined;
     const target = byKey ?? (inScope.length === 1 ? inScope[0] : undefined);
     if (target) target.meta.push(h);
+  }
+
+  // Lyric tracks (e.g. *_vocals.sng) attach to the matching song bucket.
+  for (const lh of lyricHints) {
+    if (!lh.lyrics.length) continue;
+    const inScope = list.filter((b) => b.scope === lh.scope);
+    const byKey = lh.songKey ? inScope.find((b) => b.items.some((i) => i.meta.songKey === lh.songKey)) : undefined;
+    const target = byKey ?? (inScope.length === 1 ? inScope[0] : undefined);
+    if (target && (!target.lyrics || lh.lyrics.length > target.lyrics.length)) {
+      target.lyrics = lh.lyrics;
+    }
   }
 
   // Audio.
@@ -189,6 +212,7 @@ export function groupSongs(arrangements: ArrangementItem[], audio: AudioItem[], 
     const chosen = own[0] ?? null;
     if (b.meta.length) notes.push(`Song details from ${b.meta.length} manifest entr${b.meta.length === 1 ? 'y' : 'ies'}.`);
     if (items.length > 1) notes.push(`${items.length} arrangements grouped by ${b.scope ? 'their package' : 'title and artist'}.`);
+    if (b.lyrics?.length) notes.push(`Timed lyrics attached (${b.lyrics.length} vocal cues).`);
     if (chosen) notes.push(`Audio: ${chosen.name}${chosen.preview ? ' (a short preview clip — no full recording was found)' : ''}${own.length > 1 ? `; ${own.length - 1} other file(s) available` : ''}.`);
     else notes.push('No audio matched this song. Pick one below or add it later in Play mode.');
     const title = pick('title') ?? items[0].song.title ?? stemOf(items[0].path);
@@ -198,7 +222,20 @@ export function groupSongs(arrangements: ArrangementItem[], audio: AudioItem[], 
       artist: pick('artist') ?? items[0].song.artist ?? '',
       album: pick('album') ?? items[0].song.album,
       year: pick('year') ?? items[0].song.year,
-      arrangements: items.map((i, k) => ({ key: i.key, label: labels[k], role: roleOf(i.song.arrangement), song: { ...i.song, arrangement: labels[k] }, path: i.path, origin: i.origin, hash: i.hash, warnings: i.warnings })),
+      arrangements: items.map((i, k) => ({
+        key: i.key,
+        label: labels[k],
+        role: roleOf(i.song.arrangement),
+        song: {
+          ...i.song,
+          arrangement: labels[k],
+          ...(b.lyrics?.length && !i.song.lyrics?.length ? { lyrics: b.lyrics } : {}),
+        },
+        path: i.path,
+        origin: i.origin,
+        hash: i.hash,
+        warnings: i.warnings,
+      })),
       audioKey: chosen?.key ?? null,
       audioCandidates: [...own.map((a) => a.key), ...still.map((a) => a.key)],
       songLength: pick('songLength'),

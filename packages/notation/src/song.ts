@@ -38,6 +38,20 @@ export interface SongShape {
   arpeggio: boolean;
 }
 
+/** One timed lyric token (word or syllable), as Rocksmith vocals tracks store them. */
+export interface SongLyric {
+  /** Start time in seconds. */
+  time: number;
+  /** Duration in seconds. */
+  length: number;
+  /** Word or syllable, with Rocksmith's '+' / '-' markers removed. */
+  text: string;
+  /** Ends a lyric line (Rocksmith '+' suffix). */
+  lineBreak?: boolean;
+  /** Joins the next token without a space (Rocksmith '-' suffix). */
+  hyphen?: boolean;
+}
+
 export interface SongSection {
   name: string;
   start: number;
@@ -63,6 +77,8 @@ export interface PlaySong {
   events: SongEvent[];
   /** Optional chord shapes held over time (arpeggios). */
   shapes?: SongShape[];
+  /** Timed lyrics from a vocals track, if the song came with one. */
+  lyrics?: SongLyric[];
   source: 'exercise' | 'tab' | 'rocksmith-xml' | 'guitar-pro';
 }
 

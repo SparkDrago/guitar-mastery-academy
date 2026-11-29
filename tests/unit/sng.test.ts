@@ -15,7 +15,7 @@ class W {
   bytes() { return new Uint8Array(this.parts); }
 }
 
-function payload({ phraseExtraInfo = 2, vocals = [] as { time: number; length: number; lyric: string }[] } = {}) {
+function payload({ phraseExtraInfo = 2, vocals = [] as { time: number; length: number; lyric: string }[], vocalsOnly = false } = {}) {
   const w = new W();
   // 1. BPMs: 2 beats
   w.i32(2);
@@ -37,7 +37,8 @@ function payload({ phraseExtraInfo = 2, vocals = [] as { time: number; length: n
   w.i32(0).i32(0).i32(0).i32(0).i32(0);
   // 13. Sections: 1 (name, number, start, end, start/end iteration, string mask[36])
   w.i32(1).str('verse', 32).i32(1).f32(0).f32(10).i32(0).i32(0).zeros(36);
-  // 14. Arrangements: 1 level with one note
+  // 14. Arrangements: none for a vocals track, else 1 level with one note
+  if (vocalsOnly) return w.i32(0).bytes();
   w.i32(1).i32(0); // count, difficulty
   w.i32(0).i32(0).i32(0).i32(0); // anchors, anchor extensions, fingerprints x2
   w.i32(1); // notes
@@ -66,4 +67,15 @@ test('SNG: phrase-extra-info records are 16 bytes, so everything after them pars
     assert.equal(s.tuning.name, 'Eb Standard');
     assert.equal(s.capo, 0);
   }
+});
+
+test('SNG: vocal tokens become timed lyrics (in a chart and in a vocals-only track)', () => {
+  const vocals = [{ time: 1, length: 0.4, lyric: 'Hel-' }, { time: 1.4, length: 0.4, lyric: 'lo' }, { time: 2, length: 0.6, lyric: 'there+' }, { time: 3, length: 0.2, lyric: '' }];
+  const withChart = songFromSngPayload(payload({ vocals }), 's', 'songs/bin/generic/demo_lead.sng');
+  assert.deepEqual(withChart.song?.lyrics?.map((l) => [l.text, !!l.hyphen, !!l.lineBreak]), [['Hel', true, false], ['lo', false, false], ['there', false, true]]);
+  assert.equal(withChart.song?.events.length, 1, 'the note after the vocals still parses');
+  const only = songFromSngPayload(payload({ vocals, vocalsOnly: true }), 'v', 'songs/bin/generic/demo_vocals.sng');
+  assert.equal(only.isVocals, true);
+  assert.equal(only.song, null);
+  assert.equal(only.lyrics?.length, 3);
 });

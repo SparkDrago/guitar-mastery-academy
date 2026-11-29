@@ -34,10 +34,10 @@ Every input gets a `FileReport` with one of the statuses `imported`, `partial`, 
 
 | Status | Meaning |
 |---|---|
-| imported | became part of a song (arrangement, audio) |
+| imported | became part of a song (arrangement, audio, lyrics) |
 | metadata | read for title, artist, album, arrangement, song length |
 | unsupported | a recognised format the browser cannot use (encrypted `.sng`, Wwise Vorbis/Opus `.wem`, `.bnk`, old Guitar Pro) |
-| not-used | recognised but not needed by Play mode (lyrics, showlights, artwork, game data) |
+| not-used | recognised but not needed by Play mode (showlights, artwork, game data, empty vocals tracks) |
 | duplicate | identical chart already in this import |
 | rejected / error | unsafe path, over the size limit, or damaged |
 
@@ -63,6 +63,10 @@ Archives also report their structural components (`ComponentReport`: `ok`, `warn
 | 0x3040/0x3041 Wwise Opus, XMA, others | reported as unsupported with conversion steps |
 
 Wwise Vorbis removes the Vorbis codebooks from the stream and refers to them by index into an external table (the aoTuV 6.03 "packed codebooks" that ww2ogg and vgmstream ship). That table is not bundled here, so the stream cannot be rebuilt into Ogg in the browser yet. Adding it later only touches the `0xFFFF` branch of `convertWem`: rebuild the Ogg Vorbis headers and packets, and hand the Ogg to the browser's own decoder. Until then, convert with `vgmstream-cli song.wem -o song.wav` (or ww2ogg + revorb, or the Custom Song Toolkit) and import the WAV/OGG.
+
+## Lyrics
+
+Rocksmith vocals tracks (`*_vocals.xml`, or `*_vocals.sng` in packages) are read as timed tokens (`SongLyric`: time, length, text). A trailing `+` ends a lyric line and a trailing `-` joins a syllable to the next one. A vocals track attaches to the song with the same song key in the same archive or folder, or to the only song there. Every arrangement of that song gets the lyrics, which are saved with it in the library. Play mode shows the current line over the highway, highlights each word as it is sung and previews the next line (toggle: *Show synced lyrics*).
 
 ## Adding an archive format
 

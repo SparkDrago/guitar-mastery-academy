@@ -1,8 +1,8 @@
 /**
  * Rocksmith 2014 binary chart (.sng) decryptor and parser.
- * Converts encrypted PC/Mac .sng files into PlaySong objects for Play mode.
+ * Converts encrypted PC/Mac .sng files into PlaySong objects (and timed lyrics) for Play mode.
  */
-import type { PlaySong, SongEvent, SongNote, Technique } from '@gma/notation';
+import { lyricFromRocksmith, type PlaySong, type SongEvent, type SongLyric, type SongNote, type Technique } from '@gma/notation';
 import { inflate } from './bytes';
 import { decryptRs2014SngPayload } from './rs2014-crypto';
 import { stemOf } from './paths';
@@ -77,6 +77,7 @@ function techniquesFromMask(mask: number, fret: number, slideTo: number, slideUn
 export interface SngImportResult {
   song: PlaySong | null;
   isVocals?: boolean;
+  lyrics?: SongLyric[];
   warnings: string[];
   errors: string[];
 }
@@ -219,9 +220,16 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
     chordNotes.push({ masks, bends, slideTo, slideUnpitchTo, vibrato });
   }
 
-  // 5. Vocals
+  // 5. Vocals (60 bytes each: f32 time, i32 note, f32 length, char[48] lyric)
   const vocalCount = r.u32();
-  r.skip(vocalCount * 60);
+  const lyrics: SongLyric[] = [];
+  for (let i = 0; i < vocalCount; i++) {
+    const time = r.f32();
+    r.skip(4); // MIDI vocal note
+    const length = r.f32();
+    const lyric = lyricFromRocksmith(time, length, r.str(48));
+    if (lyric) lyrics.push(lyric);
+  }
   if (vocalCount > 0) {
     const sh = r.u32(); r.skip(sh * 32);
     const st = r.u32(); r.skip(st * 144);
@@ -283,7 +291,7 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
   // 14. Arrangements (difficulty levels)
   const arrCount = r.u32();
   if (arrCount === 0 && vocalCount > 0) {
-    return { song: null, isVocals: true, warnings, errors: [] };
+    return { song: null, isVocals: true, lyrics, warnings, errors: [] };
   }
 
   interface SngNote {
@@ -456,6 +464,7 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
       beats,
       sections,
       events,
+      ...(lyrics.length ? { lyrics } : {}),
       source: 'rocksmith-xml',
     },
     warnings,

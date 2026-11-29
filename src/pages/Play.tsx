@@ -22,6 +22,7 @@ import { cx, nowIso, uid } from '@/lib/core';
 import { MicInput, click, getContext, micErrorMessage, pluck, type MicError } from '@/lib/audio';
 import { library, type LibraryArrangement, type LibrarySong } from '@/lib/idb';
 import { chordNameReport, withChordNames, type ChordNameMode } from '@/lib/chordNames';
+import { activeLyricLine, buildLyricLines } from '@/lib/lyrics';
 import { navigate, useDocumentTitle, useLocation } from '@/lib/router';
 import { Badge, Button, Callout, Card, Empty, Field, Modal, PageHeader, Segmented, Select, Stepper, Toggle } from '@/components/ui';
 import { HBars } from '@/components/charts';
@@ -39,6 +40,7 @@ interface PlayOptions {
   guide: boolean;
   clickTrack: boolean;
   lowOnTop: boolean;
+  showLyrics: boolean;
   /** Chord names as the chart has them, or worked out from the notes played. */
   chordNames: ChordNameMode;
 }
@@ -138,7 +140,7 @@ const bestOf = (lib: LibrarySong) => { const b = lib.arrangements.map((a) => a.b
 // ── Setup ────────────────────────────────────────────────────────────────
 
 function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source | null; onSelect: (a: LibraryArrangement) => void; onStart: (p: { song: PlaySong; audio: Blob | null; offset: number; opts: PlayOptions; source: Source; bpm: number }) => void; onChanged: () => Promise<unknown> }) {
-  const [opts, setOpts] = useState<PlayOptions>(() => readJson(PREF_KEY, { speed: 1, fromSection: 0, toSection: 0, loop: false, useMic: true, anyOctave: false, guide: true, clickTrack: true, lowOnTop: true, chordNames: 'chart' }));
+  const [opts, setOpts] = useState<PlayOptions>(() => readJson(PREF_KEY, { speed: 1, fromSection: 0, toSection: 0, loop: false, useMic: true, anyOctave: false, guide: true, clickTrack: true, lowOnTop: true, showLyrics: true, chordNames: 'chart' }));
   const [bpm, setBpm] = useState(80);
   const [audio, setAudio] = useState<Blob | null>(null);
   const [offset, setOffset] = useState(0);
@@ -206,6 +208,7 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
         <Badge>{Math.floor(song.duration / 60)}:{String(Math.round(song.duration % 60)).padStart(2, '0')}</Badge>
         <Badge>{song.averageTempo} bpm</Badge>
         {frets.length > 0 && <Badge>frets {Math.min(...frets)}–{Math.max(...frets)}</Badge>}
+        {!!song.lyrics?.length && <Badge tone="ok">lyrics</Badge>}
         {best && <Badge tone="warn"><LuTrophy size={10} /> best {Math.round(best.accuracy * 100)}%</Badge>}
       </div>
       <div className="space-y-4">
@@ -250,6 +253,7 @@ function SetupPanel({ source, onSelect, onStart, onChanged }: { source: Source |
           {!audio && <Toggle checked={opts.guide} onChange={(v) => set({ guide: v })} label="Guide tones (hear the part)" />}
           {!audio && <Toggle checked={opts.clickTrack} onChange={(v) => set({ clickTrack: v })} label="Click on every beat" />}
           <Toggle checked={opts.lowOnTop} onChange={(v) => set({ lowOnTop: v })} label="Low string on top (off = tab order)" />
+          {!!song.lyrics?.length && <Toggle checked={opts.showLyrics} onChange={(v) => set({ showLyrics: v })} label="Show synced lyrics" />}
         </div>
         {source.kind === 'imported' && nameReport.shapes > 0 && (
           <Field label="Chord names" hint={nameReport.differing.length
@@ -283,6 +287,7 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
   const [micState, setMicState] = useState<'off' | 'starting' | 'on' | MicError>(opts.useMic ? 'starting' : 'off');
   const [summary, setSummary] = useState<PlayStats | null>(null);
   const [passes, setPasses] = useState<number[]>([]);
+  const lyricLines = useMemo(() => (opts.showLyrics ? buildLyricLines(song.lyrics) : []), [song.lyrics, opts.showLyrics]);
   const range = useMemo(() => {
     const a = song.sections[opts.fromSection], b = song.sections[opts.toSection];
     const from = song.sections.length > 1 && a ? a.start : 0;
@@ -520,6 +525,10 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
 
   const st = hud.stats;
   const progress = Math.max(0, Math.min(1, (hud.t - range.from) / Math.max(1, range.to - range.from)));
+  const activeLyricIdx = useMemo(() => activeLyricLine(lyricLines, hud.t), [lyricLines, hud.t]);
+  const activeLine = activeLyricIdx >= 0 ? lyricLines[activeLyricIdx] : null;
+  const nextLine = activeLyricIdx >= 0 && activeLyricIdx + 1 < lyricLines.length ? lyricLines[activeLyricIdx + 1] : null;
+
   return (
     <div className="-mx-4 -mt-7 sm:-mx-8" data-testid="play-stage">
       <div ref={wrap} data-stage className="relative overflow-hidden bg-[#120f26]" style={{ height: "min(74vh, 700px)" }}>
@@ -540,6 +549,34 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
             </>}
           </div>
         </div>
+        {activeLine && countdown <= 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-20 flex flex-col items-center px-6 text-center sm:top-24" data-testid="play-lyrics">
+            <div className="max-w-3xl rounded-xl bg-black/45 px-4 py-2 backdrop-blur-sm">
+              <div className="text-base font-medium leading-snug tracking-wide sm:text-xl">
+                {activeLine.tokens.map((tok, i) => {
+                  const isCurrent = hud.t >= tok.time && hud.t <= tok.end;
+                  const isSung = hud.t > tok.end;
+                  return (
+                    <span
+                      key={`${tok.time}-${i}`}
+                      className={cx(
+                        'transition-colors duration-75',
+                        isCurrent ? 'text-[#c4b0ff]' : isSung ? 'text-white' : 'text-white/55',
+                      )}
+                    >
+                      {tok.text}{tok.spaceAfter ? ' ' : ''}
+                    </span>
+                  );
+                })}
+              </div>
+              {nextLine && nextLine.start - hud.t < 8 && (
+                <div className="mt-1 truncate text-xs text-white/40 sm:text-sm">
+                  {nextLine.tokens.map((tok) => `${tok.text}${tok.spaceAfter ? ' ' : ''}`).join('')}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         {countdown > 0 && <div className="absolute inset-0 grid place-items-center bg-black/30 text-7xl font-bold text-white" aria-live="assertive">{countdown}</div>}
         {paused && !summary && countdown <= 0 && (
           <div className="absolute inset-0 grid place-items-center bg-black/50">

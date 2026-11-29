@@ -122,7 +122,7 @@ export function roleSummary(role: FileRole): { status: 'import' | 'metadata' | '
     case 'arrangement-xml': case 'gma-song': case 'guitar-pro': case 'guitar-pro-4': return { status: 'import', detail: 'Chart for Play mode.' };
     case 'audio': return { status: 'import', detail: 'Playable audio.' };
     case 'rs-manifest': case 'rs-hsan': return { status: 'metadata', detail: 'Song details (title, artist, album, arrangement).' };
-    case 'vocals-xml': return { status: 'not-used', detail: 'Lyrics: Play mode does not show lyrics yet.' };
+    case 'vocals-xml': return { status: 'import', detail: 'Timed lyrics, shown in Play mode.' };
     case 'showlights-xml': return { status: 'not-used', detail: 'Stage lighting cues: not used by Play mode.' };
     case 'wwise-audio': return { status: 'import', detail: 'Wwise audio (.wem): Wwise Vorbis is converted to OGG, and PCM/ADPCM to WAV in the browser.' };
     case 'wwise-bank': return { status: 'unsupported', detail: 'Wwise sound bank (playback events for the game’s audio engine). Browsers cannot use it.' };

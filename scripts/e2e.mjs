@@ -712,6 +712,36 @@ test('wwise .wem audio: IMA ADPCM converts on import, PCM attaches in Play mode,
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
+test('lyrics: a vocals XML imports with the song and shows synced in Play mode', async (b) => {
+  const page = await newPage(b);
+  // Invented lyrics, timed inside the demo riff's first seconds.
+  const vocals = `<?xml version="1.0"?><vocals count="4">
+    <vocal time="3.6" note="60" length="0.5" lyric="Tune"/><vocal time="4.2" note="60" length="0.4" lyric="the"/>
+    <vocal time="4.7" note="62" length="0.5" lyric="strings+"/><vocal time="7.0" note="62" length="0.8" lyric="Play+"/></vocals>`;
+  await importFiles(page, [
+    { name: 'demo_lead.xml', mimeType: 'text/xml', buffer: Buffer.from(arrangementXml('Lead')) },
+    { name: 'demo_vocals.xml', mimeType: 'text/xml', buffer: Buffer.from(vocals) },
+  ]);
+  await page.getByTestId('import-preview').waitFor({ timeout: 20000 });
+  expect((await page.getByTestId('import-files-report').textContent()).includes('Lyrics: 4 timed vocal cues'), 'vocals file imported');
+  await page.getByTestId('import-save').click();
+  await page.getByTestId('import-open-play').click();
+  await page.getByText('lyrics', { exact: true }).first().waitFor();
+  const sw = page.getByRole('switch', { name: 'Score with the microphone' });
+  if ((await sw.getAttribute('aria-checked')) === 'true') await sw.click();
+  await page.getByTestId('play-start').click();
+  await page.getByTestId('play-lyrics').waitFor({ timeout: 12000 });
+  await page.waitForFunction(() => /Tune the strings/.test(document.querySelector('[data-testid=play-lyrics]')?.textContent ?? ''), null, { timeout: 8000 });
+  await page.getByTestId('play-exit').click();
+  // Lyrics can be switched off.
+  await page.getByRole('switch', { name: 'Show synced lyrics' }).click();
+  await page.getByTestId('play-start').click();
+  await page.waitForTimeout(6500);
+  expect(await page.getByTestId('play-lyrics').count() === 0, 'hidden when switched off');
+  await page.getByTestId('play-exit').click();
+  expect(page.errors.length === 0, page.errors.join('\n'));
+});
+
 test('importer: encrypted and damaged archives report which component is blocking', async (b) => {
   const page = await newPage(b);
   const files = [

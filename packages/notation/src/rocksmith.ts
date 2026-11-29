@@ -13,7 +13,7 @@
  */
 import { child, children, num, parseXml, textOf, type XmlNode } from './xml';
 import type { Technique } from './model';
-import type { PlaySong, SongEvent, SongNote, SongShape } from './song';
+import type { PlaySong, SongEvent, SongLyric, SongNote, SongShape } from './song';
 
 const GUITAR_STD = [40, 45, 50, 55, 59, 64];
 const BASS_STD = [28, 33, 38, 43];
@@ -214,4 +214,31 @@ function tuningName(strings: number[], bass: boolean): string {
   if (off.every((o) => o === off[0])) return `${NAMES[((40 + off[0]) % 12 + 12) % 12]} Standard`;
   if (off[0] === off[1] - 2 && off.slice(1).every((o) => o === off[1])) return `Drop ${NAMES[((strings[0]) % 12 + 12) % 12]}`;
   return strings.map((m) => NAMES[(m % 12 + 12) % 12]).join(' ');
+}
+
+/**
+ * One Rocksmith vocal token. A trailing '+' ends the lyric line, a trailing '-'
+ * joins the syllable to the next one. Returns null for empty tokens.
+ */
+export function lyricFromRocksmith(time: number, length: number, raw: string): SongLyric | null {
+  const t = raw.trim();
+  if (!t) return null;
+  const lineBreak = t.endsWith('+');
+  let text = lineBreak ? t.slice(0, -1) : t;
+  const hyphen = text.endsWith('-');
+  if (hyphen) text = text.slice(0, -1);
+  if (!text && !lineBreak) return null;
+  return { time, length: Math.max(0, length), text, ...(lineBreak ? { lineBreak: true } : {}), ...(hyphen ? { hyphen: true } : {}) };
+}
+
+/** Timed lyrics from a Rocksmith vocals XML (`<vocals><vocal time note length lyric/></vocals>`), sorted by time. */
+export function lyricsFromRocksmithVocalsXml(text: string): SongLyric[] {
+  let doc: XmlNode;
+  try { doc = parseXml(text); } catch { return []; }
+  const root = child(doc, 'vocals');
+  if (!root) return [];
+  return children(root, 'vocal')
+    .map((v) => lyricFromRocksmith(num(v.attrs.time), num(v.attrs.length), v.attrs.lyric ?? ''))
+    .filter((l): l is SongLyric => l !== null)
+    .sort((a, b) => a.time - b.time);
 }

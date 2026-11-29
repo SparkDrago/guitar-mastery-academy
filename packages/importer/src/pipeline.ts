@@ -7,14 +7,14 @@
  * Every input and every archive entry ends up in the report with a status;
  * nothing is skipped without saying so.
  */
-import { gpTracks, gpifFromGpFile, songFromGpif, songFromRocksmithXml, validateSong, type PlaySong } from '@gma/notation';
+import { gpTracks, gpifFromGpFile, lyricsFromRocksmithVocalsXml, songFromGpif, songFromRocksmithXml, validateSong, type PlaySong } from '@gma/notation';
 import { ArchiveError, findArchiveHandler, type OpenedArchive } from './archives';
 import { blobFingerprint, ImportAborted, readExact, sha256Hex, throwIfAborted, type ByteSource } from './bytes';
 import { classify, isPreviewAudio, roleSummary, SNIFF_BYTES, type Classification } from './classify';
 import { convertWem, WemUnsupportedError } from './wem';
 import { songFromRocksmithSng } from './sng';
 import { parseGp4 } from './gp4';
-import { groupSongs, type ArrangementItem, type AudioItem, type MetaHint, type SongDraft } from './grouping';
+import { groupSongs, type ArrangementItem, type AudioItem, type LyricHint, type MetaHint, type SongDraft } from './grouping';
 import { guessFromFileName, keyFromPath, metaFromArrangementXml, metaFromManifest } from './metadata';
 import { checkArchivePath } from './paths';
 import type { ComponentReport, EntryReport, EntryStatus, Fact } from './types';
@@ -87,6 +87,7 @@ interface Collect {
   arrangements: ArrangementItem[];
   audio: AudioItem[];
   hints: MetaHint[];
+  lyrics: LyricHint[];
   hashes: Map<string, string>;
   seq: number;
 }
@@ -96,7 +97,7 @@ export async function runImport(inputs: ImportInput[], opts: ImportOptions = {})
   const total = Math.max(1, inputs.reduce((s, f) => s + Math.max(1, f.size), 0));
   let done = 0;
   const files: FileReport[] = [];
-  const c: Collect = { arrangements: [], audio: [], hints: [], hashes: new Map(), seq: 0 };
+  const c: Collect = { arrangements: [], audio: [], hints: [], lyrics: [], hashes: new Map(), seq: 0 };
   const seen = new Map<string, string>();
 
   for (let i = 0; i < inputs.length; i++) {
@@ -143,7 +144,7 @@ export async function runImport(inputs: ImportInput[], opts: ImportOptions = {})
 
   throwIfAborted(signal);
   opts.onProgress?.({ fileIndex: inputs.length, fileCount: inputs.length, file: '', step: 'Grouping songs', fraction: 1 });
-  const { songs, unmatchedAudio } = groupSongs(c.arrangements, c.audio, c.hints);
+  const { songs, unmatchedAudio } = groupSongs(c.arrangements, c.audio, c.hints, c.lyrics);
   return { songs, files, audio: c.audio, unmatchedAudio };
 }
 
@@ -274,7 +275,14 @@ async function handleItem(it: Item, cls: Classification, c: Collect, signal?: Ab
       const dupOf = c.hashes.get(hash);
       if (dupOf) return { status: 'duplicate', detail: `Identical to ${dupOf}; imported once.` };
       const r = await songFromRocksmithSng(bytes, `arr-${++c.seq}`, it.path);
-      if (r.isVocals) return { status: 'not-used', detail: 'Lyrics: Play mode does not show lyrics yet.' };
+      if (r.isVocals) {
+        if (r.lyrics?.length) {
+          c.hashes.set(hash, it.path);
+          c.lyrics.push({ scope: it.scope, path: it.path, songKey: keyFromPath(it.path), lyrics: r.lyrics });
+          return { status: 'imported', detail: `Lyrics: ${r.lyrics.length} timed vocal cues.` };
+        }
+        return { status: 'not-used', detail: 'Lyrics track is empty.' };
+      }
       if (!r.song) return { status: 'error', detail: r.errors.join(' ') || 'No playable notes.' };
       const errs = validateSong(r.song);
       if (errs.length) return { status: 'error', detail: errs.join(' ') };
@@ -294,6 +302,16 @@ async function handleItem(it: Item, cls: Classification, c: Collect, signal?: Ab
         warnings: r.warnings,
       });
       return { status: 'imported', detail: `${r.song.arrangement} arrangement: ${r.song.events.length} events, ${r.song.tuning.name}${r.warnings.length ? `. ${r.warnings.join(' ')}` : ''}.` };
+    }
+    case 'vocals-xml': {
+      const text = await textOf();
+      const { hash, dupOf } = await dup(text);
+      if (dupOf) return { status: 'duplicate', detail: `Identical to ${dupOf}; imported once.` };
+      const lyrics = lyricsFromRocksmithVocalsXml(text);
+      if (!lyrics.length) return { status: 'not-used', detail: 'Lyrics track is empty.' };
+      c.hashes.set(hash, it.path);
+      c.lyrics.push({ scope: it.scope, path: it.path, songKey: keyFromPath(it.path), lyrics });
+      return { status: 'imported', detail: `Lyrics: ${lyrics.length} timed vocal cues.` };
     }
     case 'arrangement-xml': {
       const text = await textOf();
