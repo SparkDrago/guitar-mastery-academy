@@ -537,6 +537,58 @@ test('chord finder: voicings with filters and slash bass, arpeggio positions', a
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
+test('arcade: every game starts, draws and exits cleanly', async (b) => {
+  const page = await newPage(b);
+  await go(page, '/arcade');
+  expect(await page.getByTestId('arcade-games').locator('button').count() === 6, 'six games listed');
+  for (const id of ['fret-hopper', 'skip-shot', 'scale-sprint', 'scale-guardians', 'echo-flyer', 'chord-siege']) {
+    await page.getByTestId(`arcade-${id}`).click();
+    await page.getByTestId('arcade-start').click();
+    await page.getByTestId('arcade-stage').waitFor();
+    await page.waitForTimeout(3600); // countdown + first frames
+    expect(await canvasInk(page, 'arcade-canvas') > 20, `${id} draws`);
+    await page.getByTestId('arcade-exit').click();
+    await page.getByRole('button', { name: /All games/ }).click();
+  }
+  expect(page.errors.length === 0, page.errors.join('\n'));
+});
+
+test('arcade: Fret Hopper scores a played note (fake mic: A2)', async () => {
+  const b = await launch(A2);
+  try {
+    const page = await newPage(b);
+    await go(page, '/arcade?game=fret-hopper');
+    // Only the A string, open: every lantern is A2.
+    for (const name of ['E', 'D', 'G', 'B', 'e']) {
+      const btn = page.getByRole('button', { name, exact: true });
+      if ((await btn.getAttribute('aria-pressed')) === 'true') await btn.click();
+    }
+    await page.getByRole('spinbutton', { name: 'Highest fret' }).fill('0');
+    await page.getByTestId('arcade-start').click();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid=arcade-score]')?.textContent?.replace(/\D/g, '')) > 0, null, { timeout: 15000 });
+    expect(page.errors.length === 0, page.errors.join('\n'));
+  } finally { await b.close(); }
+}, { ownBrowser: true });
+
+test('arcade: Chord Siege zaps a strummed chord; an abandoned game is not a best (fake mic: C major)', async () => {
+  const b = await launch(C_CHORD);
+  try {
+    const page = await newPage(b);
+    await go(page, '/arcade?game=chord-siege');
+    const chips = page.getByTestId('siege-chords');
+    for (const c of ['G', 'D', 'Em']) await chips.getByRole('button', { name: c, exact: true }).click();
+    await chips.getByRole('button', { name: 'C', exact: true }).waitFor();
+    expect(await chips.locator('[aria-pressed=true]').count() === 1, 'only C selected');
+    await page.getByTestId('arcade-start').click();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid=arcade-score]')?.textContent?.replace(/\D/g, '')) > 0, null, { timeout: 15000 });
+    const score = Number((await page.getByTestId('arcade-score').textContent()).replace(/\D/g, ''));
+    await page.getByTestId('arcade-exit').click();
+    expect(Number((await page.getByTestId('arcade-best').textContent()).replace(/\D/g, '')) === 0, 'an abandoned game does not count as a best');
+    expect(score > 0);
+    expect(page.errors.length === 0, page.errors.join('\n'));
+  } finally { await b.close(); }
+}, { ownBrowser: true });
+
 const DEMO_XML = path.join(root, 'tests/fixtures/demo-arrangement.xml');
 const demoXml = fs.readFileSync(DEMO_XML, 'utf8');
 const arrangementXml = (arr) => demoXml.replace('<arrangement>Lead</arrangement>', `<arrangement>${arr}</arrangement>`);

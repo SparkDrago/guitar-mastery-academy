@@ -1,5 +1,5 @@
 /** Navigation structure shared by the sidebar, mobile menu and command search. */
-import {
+import { LuJoystick,
   LuLayoutDashboard, LuRoute, LuBookOpen, LuGraduationCap, LuGuitar, LuLayers, LuGrid3X3, LuZap, LuWandSparkles, LuRadio,
   LuEar, LuScanSearch, LuGamepad2, LuImport, LuGauge, LuTimer, LuCalendar, LuChartLine, LuSettings, LuMap, LuAudioLines, LuPenLine,
 } from 'react-icons/lu';
@@ -36,6 +36,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
   ] },
   { group: 'Play', items: [
     { to: '/play', label: 'Play Mode', icon: LuGamepad2, description: 'Note highway with live scoring' },
+    { to: '/arcade', label: 'Arcade', icon: LuJoystick, description: 'Technique mini-games played with your guitar' },
     { to: '/import', label: 'Import Songs', icon: LuImport, description: 'Add songs from PSARC, Rocksmith XML + OGG/WAV, Guitar Pro' },
     { to: '/improvisation', label: 'Improvisation', icon: LuWandSparkles, description: 'Guided improvisation challenges' },
     { to: '/jam', label: 'Jam Room', icon: LuRadio, description: 'Backing tracks with live theory' },

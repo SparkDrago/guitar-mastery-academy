@@ -9,3 +9,4 @@ export * from './jam';
 export * from './assessment';
 export * from './play';
 export * from './session';
+export * from './arcade';
