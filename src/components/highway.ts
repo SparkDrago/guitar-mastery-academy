@@ -153,6 +153,10 @@ export function drawHighway(g: CanvasRenderingContext2D, W: number, H: number, s
   // Notes, far to near so near ones draw on top
   const visible = eventsBetween(song, t - 0.4, t + lookahead).reverse();
   const rowGap = (rowBottom - rowTop) / Math.max(1, n - 1);
+  /** Half-height of a fretted gem at the strings; tails and chevrons are sized from it. */
+  const gemH = Math.min(H * 0.05, rowGap * 0.86);
+  /** Seconds between tremolo teeth and between bend chevrons along a tail. */
+  const TOOTH = 0.07, CHEVRON = 0.09;
   for (const e of visible) {
     const idx = st.indexOf.get(e) ?? -1;
     const status = st.status(idx);
@@ -185,7 +189,9 @@ export function drawHighway(g: CanvasRenderingContext2D, W: number, H: number, s
       if (sh) span = frameX(sh.frets);
     }
     const placed: Label[] = [];
-    for (const note of notes) drawNote(note, z, status, e.time, idx, span, placed, shared);
+    // A chord whose notes carry no sustain of their own rings for the chord's sustain.
+    const chordSus = e.kind === 'chord' ? e.sustain : 0;
+    for (const note of notes) drawNote(note.sustain > 0.05 || chordSus <= 0.05 ? note : { ...note, sustain: chordSus }, z, status, e.time, idx, span, placed, shared);
   }
 
   /** Centre x of a fret's lane (or of the open-string span). */
@@ -206,47 +212,123 @@ export function drawHighway(g: CanvasRenderingContext2D, W: number, H: number, s
     return note.bend * Math.min(1, dt / rise);
   }
 
+  type Proj = (x: number, y: number, z: number) => readonly [number, number];
+  /** A chevron lying on the board at lane x: apex at depth `zApex`, arms at `zArms`. */
+  function chevron(x: number, y: number, zArms: number, zApex: number, hw: number, proj: Proj = P) {
+    const zs = Math.max(0, Math.min(zArms, zApex));
+    const [ax, ay] = proj(x - hw, y, zArms), [px, py] = proj(x, y, zApex), [bx, by] = proj(x + hw, y, zArms);
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = Math.max(1.5, gemH * 0.16 * scale(zs));
+    g.lineJoin = 'miter';
+    g.beginPath(); g.moveTo(ax, ay); g.lineTo(px, py); g.lineTo(bx, by); g.stroke();
+  }
+
   /**
-   * Sustain tail as a ribbon from the note towards the horizon. Its centre line
-   * shows what the fret hand does while the note rings: slides move it to the
-   * target fret, bends lift it (a full step is most of a string spacing),
-   * vibrato makes it wave and tremolo picking makes it zig-zag.
+   * Sustain tail from the note towards the horizon, in the note's string colour
+   * (as in Rocksmith's notehead and tail guide):
+   * - sustain: a solid ribbon that stays in the note's own lane (chords: one per string);
+   * - slide: the ribbon travels to the target fret, whose number is shown where it ends;
+   * - tremolo: a sawtooth line along the ribbon (tremolo slide: the sawtooth travels too);
+   * - vibrato: a wave along the ribbon;
+   * - bend: chevrons on the bent note's tail only, pointing away while the bend goes up
+   *   and back towards the player while it is released. The tail never leaves its string,
+   *   so a bent note in a chord (an oblique bend) is never mistaken for another string.
    */
   function drawTail(note: SongNote, z: number, time: number, color: string, span?: [number, number]) {
-    const z1 = Math.max(0, z), z2 = Math.min(1, zOf(time + note.sustain));
+    const zEnd = zOf(time + note.sustain);
+    const z1 = Math.max(0, z), z2 = Math.min(1, zEnd);
     if (z2 <= z1) return;
     const y = rowY(note.string);
-    if (note.fret === 0 && !note.techniques.some((k) => k === 'vibrato' || k === 'tremolo' || k === 'bend')) {
+    const tech = note.techniques;
+    const vib = tech.includes('vibrato'), trem = tech.includes('tremolo');
+    const bent = !!note.bend || !!note.bendCurve?.length;
+    const slideOut = tech.includes('slideOut');
+    const sliding = note.slideTo !== undefined || slideOut;
+    if (note.fret === 0 && !vib && !trem && !bent && !sliding) {
       const x = laneX(0, span), w = span ? span[1] - span[0] - 8 : (W - 2 * m) * 0.9;
       const [a1, b1] = P(x - w / 2, y, z1), [a2] = P(x + w / 2, y, z1), [c1, d1] = P(x - w / 2, y, z2), [c2] = P(x + w / 2, y, z2);
       g.fillStyle = color + '66';
       g.beginPath(); g.moveTo(a1, b1); g.lineTo(a2, b1); g.lineTo(c2, d1); g.lineTo(c1, d1); g.closePath(); g.fill();
       return;
     }
-    const fw = note.fret === 0 ? Math.abs(fx0(1) - fx0(0)) : Math.abs(fx0(note.fret) - fx0(note.fret - 1));
     const x0 = laneX(note.fret, span);
-    const x1 = note.slideTo !== undefined ? laneX(note.slideTo) : note.techniques.includes('slideOut') ? x0 + (fx0(Math.max(0, note.fret - 3)) - fx0(note.fret)) : x0;
-    const vib = note.techniques.includes('vibrato'), trem = note.techniques.includes('tremolo');
-    const steps = 40;
-    // About half the gem's height (wavy tails thinner so the wave reads as a line).
-    const width = Math.min(H * 0.05, rowGap * 0.86) * (vib || trem ? 0.4 : 0.6);
-    g.strokeStyle = color + '77';
-    g.lineCap = 'round';
-    let prev: readonly [number, number] | null = null;
-    for (let k = 0; k <= steps; k++) {
-      const u = k / steps;
-      const zz = z1 + (z2 - z1) * u;
-      const dt = zz * lookahead + t - time; // seconds into the note at this point
-      const along = Math.max(0, Math.min(1, dt / Math.max(0.001, note.sustain)));
-      let x = x0 + (x1 - x0) * (note.slideTo !== undefined || note.techniques.includes('slideOut') ? along : 0);
-      if (vib) x += Math.sin(dt * 2 * Math.PI * 5.5) * fw * 0.16;
-      if (trem) x += (Math.round(dt * 16) % 2 ? 1 : -1) * fw * 0.1;
-      const yy = y - bendAt(note, Math.max(0, dt)) * rowGap * 0.45;
-      const p = P(x, yy, zz);
-      if (prev) { g.lineWidth = Math.max(1.5, width * scale(zz)); g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(p[0], p[1]); g.stroke(); }
-      prev = p;
+    const x1 = note.slideTo !== undefined ? laneX(note.slideTo) : slideOut ? x0 + (fx0(Math.max(0, note.fret - 3)) - fx0(note.fret)) : x0;
+    const sus = Math.max(0.001, note.sustain);
+    const dtA = z1 * lookahead + t - time, dtB = z2 * lookahead + t - time; // seconds into the note
+    const zAt = (dt: number) => (time + dt - t) / lookahead;
+    // Straight perspective line from the note to the end of its tail. (P lowers far rows faster
+    // than the floor, which would bend a long tail towards the middle of the board.)
+    const sA = scale(z1), sB = scale(z2), yA = P(0, y, z1)[1], yB = P(0, y, z2)[1];
+    const T: Proj = (x, _y, zz) => { const sc = scale(zz); return [cx + (x - cx) * sc, sB === sA ? yA : yA + ((yB - yA) * (sc - sA)) / (sB - sA)]; };
+    const xAt = (dt: number) => x0 + (x1 - x0) * (sliding ? Math.max(0, Math.min(1, dt / sus)) : 0);
+    // An open string's tail is the wide open-string band (the chord frame's width in a chord).
+    const openBand = note.fret === 0 && !sliding;
+    const hw = openBand ? (span ? span[1] - span[0] - 8 : (W - 2 * m) * 0.9) / 2 : gemH * 0.42;
+
+    // The ribbon: one polygon, so the colour is even along its whole length.
+    const N = 12;
+    const left: (readonly [number, number])[] = [], right: (readonly [number, number])[] = [];
+    for (let k = 0; k <= N; k++) {
+      const dt = dtA + ((dtB - dtA) * k) / N, zz = zAt(dt), x = xAt(dt);
+      left.push(T(x - hw, y, zz)); right.push(T(x + hw, y, zz));
     }
-    g.lineCap = 'butt';
+    g.fillStyle = color + (openBand ? '66' : vib || trem ? '55' : 'cc');
+    g.beginPath();
+    g.moveTo(left[0][0], left[0][1]);
+    for (const p of left.slice(1)) g.lineTo(p[0], p[1]);
+    for (const p of right.reverse()) g.lineTo(p[0], p[1]);
+    g.closePath(); g.fill();
+
+    // Tremolo sawtooth / vibrato wave, drawn over the ribbon in the solid string colour.
+    if (trem || vib) {
+      const pts: [number, number][] = []; // [seconds into the note, sideways offset]
+      if (trem) {
+        const a = gemH * 0.42;
+        const saw = (dt: number) => (((dt / TOOTH) % 1) * 2 - 1) * a;
+        pts.push([dtA, saw(dtA)]);
+        for (let b = Math.floor(dtA / TOOTH + 1) * TOOTH; b < dtB - 1e-6; b += TOOTH) pts.push([b, a], [b, -a]);
+        pts.push([dtB, saw(dtB)]);
+      } else {
+        const hz = 4, a = gemH * 0.4, step = 1 / hz / 12;
+        for (let dt = dtA; dt < dtB; dt += step) pts.push([dt, Math.sin(dt * 2 * Math.PI * hz) * a]);
+        pts.push([dtB, Math.sin(dtB * 2 * Math.PI * hz) * a]);
+      }
+      g.strokeStyle = color;
+      g.lineCap = 'round';
+      for (let i = 1; i < pts.length; i++) {
+        const [ta, oa] = pts[i - 1], [tb, ob] = pts[i];
+        const za = zAt(ta), zb = zAt(tb);
+        const [ax, ay] = T(xAt(ta) + oa, y, za), [bx, by] = T(xAt(tb) + ob, y, zb);
+        g.lineWidth = Math.max(2, gemH * 0.32 * scale(Math.min(za, zb)));
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke();
+      }
+      g.lineCap = 'butt';
+    }
+
+    // Bend chevrons wherever the bend is moving: up while bending, down while releasing.
+    // Spaced at least a gem's height apart on screen, so they do not pile up near the horizon.
+    if (bent) {
+      const cw = gemH * 0.5;
+      let lastY = T(x0, y, z1)[1]; // keep clear of the gem and its label
+      for (let dt = Math.ceil(dtA / CHEVRON - 1e-6) * CHEVRON; dt < dtB - CHEVRON * 0.4; dt += CHEVRON) {
+        const d = bendAt(note, Math.min(note.sustain, dt + CHEVRON)) - bendAt(note, dt);
+        if (Math.abs(d) < 0.05) continue;
+        const za = zAt(dt), zp = zAt(dt + CHEVRON * 0.55), x = xAt(dt);
+        const sy = T(x, y, za)[1];
+        if (lastY - sy < gemH * 0.9) continue;
+        lastY = sy;
+        if (d > 0) chevron(x, y, za, zp, cw, T);
+        else chevron(x, y, zp, za, cw, T);
+      }
+    }
+
+    // A slide's target fret, where the tail ends (unless it runs into a tied note that shows it).
+    if (note.slideTo !== undefined && !note.linkNext && zEnd > 0 && zEnd <= 1) {
+      const [ex, ey] = P(x1, y, zEnd), s = scale(zEnd);
+      g.fillStyle = '#efedfb';
+      g.font = `700 ${Math.max(9, Math.round(H * 0.034 * s))}px Poppins, system-ui, sans-serif`;
+      g.fillText(String(note.slideTo), ex, ey - hw * s - 4 * s);
+    }
   }
 
   function drawNote(note: SongNote, z: number, status: string, time: number, idx: number, span: [number, number] | undefined, placed: Label[], shared: Technique[]) {
@@ -254,10 +336,12 @@ export function drawHighway(g: CanvasRenderingContext2D, W: number, H: number, s
     const y = rowY(note.string);
     const flash = st.flashes.get(idx);
     const tech = note.techniques;
-    if (note.sustain > 0.05) drawTail(note, z, time, color, span);
+    if (note.sustain > 0.05) drawTail(note, z, time, status === 'miss' ? '#5f5696' : color, span);
     if (z < -0.12) return;
     const zz = Math.max(z, 0);
     const s = scale(zz);
+    // A bend too short for a tail still gets its chevron, just beyond the gem.
+    if (note.sustain <= 0.05 && (note.bend || note.bendCurve?.length) && z > -0.02) chevron(laneX(note.fret, span), y, zz + 0.012, zz + 0.04, gemH * 0.5);
     let fill = color;
     let alpha = 1;
     if (status === 'miss') { fill = '#5f5696'; alpha = 0.6; }
@@ -356,6 +440,11 @@ export function techniqueTag(n: SongNote, shared: Technique[] = []): string {
     const amt = n.bend ? BEND_TEXT(n.bend) : '';
     out.push(`${t.includes('prebend') ? 'pb' : ''}↑${amt}${t.includes('release') ? '↓' : ''}`);
   } else if (t.includes('release')) out.push('↓');
+  else {
+    // A curve that only goes down is a whammy-bar dip.
+    const dip = Math.min(0, ...(n.bendCurve ?? []).map((p) => p.step));
+    if (dip < 0) out.push(`dip ${BEND_TEXT(-dip)}`);
+  }
   if (t.includes('vibrato')) out.push('~');
   if (t.includes('tremolo')) out.push('≋');
   if (t.includes('trill')) out.push('tr');

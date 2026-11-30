@@ -95,6 +95,7 @@ test('technique marks above gems', () => {
   assert.equal(tag(15), '≋');
   assert.equal(tag(18), 'P ↘out');
   assert.equal(techniqueTag({ ...note(4), bend: 1 }), '↑½');
+  assert.equal(techniqueTag({ ...note(4), techniques: [], bend: undefined, bendCurve: [{ t: 0.2, step: 0 }, { t: 0.4, step: -1 }, { t: 0.6, step: 0 }] }), 'dip ½');
   const chord = at(20) as Extract<SongEvent, { kind: 'chord' }>;
   assert.equal(techniqueTag(chord.notes[1], ['palmMute']), '', 'a chord-wide palm mute is not repeated on each gem');
 });
@@ -136,20 +137,64 @@ test('highway draws each technique', () => {
   assert.equal(pm.texts.filter((x) => x.text === 'PM').length, 0);
   // Harmonic: diamond (4-point polygon) gem.
   assert.ok(draw(only(13), 12.6).polys.some((p) => p.length === 4 && Math.abs(p[0][0] - p[2][0]) < 0.01));
-  // Slide: the tail ends over the target fret (9), right of where it starts (5).
+  // Tails are drawn as one ribbon polygon per note (plus overlays), not as many segments.
+  const ribbon = (r: ReturnType<typeof draw>) => r.polys.filter((p) => p.length === 26).pop()!;
+  const chevrons = (r: ReturnType<typeof draw>) => r.strokes.filter((p) => p.length === 3);
+  // Slide: the ribbon ends over the target fret (9), right of where it starts (5), and shows the 9 there.
   const slide = draw(only(11), 11);
-  const tail = slide.strokes.filter((p) => p.length === 2);
-  assert.ok(tail.length > 20, 'tail drawn');
-  assert.ok(tail[tail.length - 1][1][0] > tail[0][0][0] + 100, 'slide tail travels toward fret 9');
-  // Vibrato: the tail waves left and right.
+  const rib = ribbon(slide);
+  assert.ok(rib, 'tail drawn');
+  assert.ok(rib[12][0] > rib[0][0] + 100, 'slide tail travels toward fret 9');
+  assert.ok(!slide.texts.some((x) => x.text === '9' && x.y < H * 0.6), 'a slide into a tied note leaves the number to that note');
+  const free = draw({ ...only(11), events: [{ ...note(11), kind: 'note', linkNext: undefined }] }, 11);
+  assert.ok(free.texts.some((x) => x.text === '9' && x.y < H * 0.6), 'target fret shown where the slide ends');
+  // Vibrato: the line along the tail waves left and right.
   const vib = draw(only(7), 7).strokes.filter((p) => p.length === 2);
   const dx = vib.map((p) => p[1][0] - p[0][0]);
-  assert.ok(dx.some((d) => d > 0.5) && dx.some((d) => d < -0.5), 'vibrato tail changes direction');
-  // Bend: the tail rises as the bend goes up.
-  const bend = draw(only(4), 4).strokes.filter((p) => p.length === 2);
-  const straight = draw({ ...only(4), events: [{ ...note(4), kind: 'note', techniques: [], bend: undefined, bendCurve: undefined }] }, 4).strokes.filter((p) => p.length === 2);
-  assert.ok(bend[bend.length - 1][1][1] < straight[straight.length - 1][1][1] - 2, 'bent tail sits above an unbent one');
-  const lifts = bend.map((b, i) => straight[i][1][1] - b[1][1]);
-  assert.ok(Math.max(...lifts) > 5, 'clearly lifted once the bend reaches full');
-  assert.ok(lifts[0] < 0.5, 'starts unbent');
+  assert.ok(vib.length > 20 && dx.some((d) => d > 0.5) && dx.some((d) => d < -0.5), 'vibrato tail changes direction');
+  // Tremolo: a sawtooth — long slanted teeth, each followed by a sharp sideways return.
+  const trem = draw(only(15), 15).strokes.filter((p) => p.length === 2);
+  const flat = trem.filter((p) => Math.abs(p[1][1] - p[0][1]) < 0.01 && Math.abs(p[1][0] - p[0][0]) > 2 && Math.abs(p[1][0] - p[0][0]) < 100); // not the string rows
+  assert.ok(flat.length >= 8, `tremolo teeth (${flat.length})`);
+  assert.ok(flat.every((p) => p[1][0] < p[0][0]), 'every tooth returns the same way (sawtooth, not a wave)');
+  // Bend: the tail stays on its string; chevrons point away while bending up…
+  const bend = draw(only(4), 4), straight = draw({ ...only(4), events: [{ ...note(4), kind: 'note', techniques: [], bend: undefined, bendCurve: undefined }] }, 4);
+  assert.deepEqual(ribbon(bend), ribbon(straight), 'a bent tail is not lifted towards another string');
+  const up = chevrons(bend);
+  assert.ok(up.length >= 3, `chevrons while bending up (${up.length})`);
+  assert.ok(up.every((c) => c[1][1] < c[0][1]), 'up chevrons point towards the horizon');
+  assert.equal(chevrons(straight).length, 0);
+  // …and back towards the player while the (pre)bend is released.
+  const rel = chevrons(draw(only(5.5), 5.5));
+  assert.ok(rel.length >= 3 && rel.every((c) => c[1][1] > c[0][1]), 'release chevrons point back');
+});
+
+test('chord sustains: one straight tail per string; an oblique bend marks only the bent note', () => {
+  const r = recorder();
+  const chord: SongEvent = {
+    kind: 'chord', time: 2, name: 'G5', sustain: 1, techniques: [],
+    notes: [
+      { time: 2, string: 2, fret: 14, sustain: 1, techniques: ['bend'], bend: 2 },
+      { time: 2, string: 3, fret: 15, sustain: 1, techniques: [] },
+    ],
+  };
+  const s: PlaySong = { ...song, events: [chord], shapes: undefined, beats: [] };
+  drawHighway(r.g, W, H, { song: s, t: 2, lookahead: 3, cam: { lo: 10, hi: 18 }, status: () => 'pending', lowOnTop: true, leftHanded: false, flashes: new Map(), indexOf: new Map([[chord, 0]]) });
+  const ribbons = r.polys.filter((p) => p.length === 26);
+  assert.equal(ribbons.length, 2, 'a tail for each string');
+  const centre = (p: number[][], k: number) => (p[k][0] + p[25 - k][0]) / 2;
+  const chev = r.strokes.filter((p) => p.length === 3);
+  assert.ok(chev.length >= 3, 'the bent note has chevrons');
+  // Every chevron sits on the bent (fret 14) tail, none on the fret-15 tail.
+  const [bentRib, plainRib] = ribbons.sort((a, b) => a[0][0] - b[0][0]);
+  const near = (c: number[][], p: number[][]) => Math.min(...[0, 3, 6, 9, 12].map((k) => Math.abs(c[1][0] - centre(p, k))));
+  for (const c of chev) assert.ok(near(c, bentRib) < near(c, plainRib), 'chevron on the bent string');
+});
+
+test('a chord with sustain on the chord only still gets tails', () => {
+  const r = recorder();
+  const chord: SongEvent = { kind: 'chord', time: 2, name: 'A5', sustain: 1, techniques: [], notes: [{ time: 2, string: 1, fret: 5, sustain: 0, techniques: [] }, { time: 2, string: 2, fret: 7, sustain: 0, techniques: [] }] };
+  const s: PlaySong = { ...song, events: [chord], shapes: undefined, beats: [] };
+  drawHighway(r.g, W, H, { song: s, t: 2, lookahead: 3, cam: { lo: 0, hi: 12 }, status: () => 'pending', lowOnTop: true, leftHanded: false, flashes: new Map(), indexOf: new Map([[chord, 0]]) });
+  assert.equal(r.polys.filter((p) => p.length === 26).length, 2);
 });

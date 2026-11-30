@@ -2,7 +2,7 @@
  * Rocksmith 2014 binary chart (.sng) decryptor and parser.
  * Converts encrypted PC/Mac .sng files into PlaySong objects (and timed lyrics) for Play mode.
  */
-import { lyricFromRocksmith, type PlaySong, type SongEvent, type SongLyric, type SongNote, type Technique } from '@gma/notation';
+import { bendFromCurve, lyricFromRocksmith, type PlaySong, type SongEvent, type SongLyric, type SongNote, type Technique } from '@gma/notation';
 import { inflate } from './bytes';
 import { decryptRs2014SngPayload } from './rs2014-crypto';
 import { stemOf } from './paths';
@@ -55,20 +55,40 @@ class BinReader {
   }
 }
 
+/**
+ * SNG note mask bits, as the Rocksmith Custom Song Toolkit writes them
+ * (RocksmithToolkitLib/Sng/Constants.cs and Sng2014FileWriter.parseNoteMask).
+ */
+const MASK = {
+  frethandMute: 0x00000008, // chord-level fret-hand mute
+  tremolo: 0x00000010,
+  harmonic: 0x00000020,
+  palmMute: 0x00000040,
+  hammerOn: 0x00000200,
+  pullOff: 0x00000400,
+  bend: 0x00001000,
+  tap: 0x00004000,
+  pinchHarmonic: 0x00008000,
+  vibrato: 0x00010000,
+  mute: 0x00020000, // note-level fret-hand mute
+  accent: 0x04000000,
+  parent: 0x08000000, // linkNext
+  child: 0x10000000, // the note a linkNext leads into
+} as const;
+
 function techniquesFromMask(mask: number, fret: number, slideTo: number, slideUnpitchTo: number, tap: number, vibrato: number, bend: number): Technique[] {
   const t: Technique[] = [];
-  if (mask & 0x00000200) t.push('hammer');
-  if (mask & 0x00000400) t.push('pull');
-  if (mask & 0x00000040) t.push('palmMute');
-  if (mask & 0x00001000) t.push('dead');
-  if (mask & 0x00000020) t.push('harmonic');
-  if (mask & 0x00010000) t.push('artificialHarmonic');
-  if (vibrato > 0) t.push('vibrato');
-  if (mask & 0x00004000) t.push('tremolo');
-  if (tap > 0) t.push('tap');
-  if (mask & 0x04000000) t.push('accent');
-  if (mask & 0x00020000) t.push('letRing');
-  if (bend > 0) t.push('bend');
+  if (mask & MASK.hammerOn) t.push('hammer');
+  if (mask & MASK.pullOff) t.push('pull');
+  if (mask & MASK.palmMute) t.push('palmMute');
+  if (mask & (MASK.mute | MASK.frethandMute)) t.push('dead');
+  if (mask & MASK.harmonic) t.push('harmonic');
+  if (mask & MASK.pinchHarmonic) t.push('artificialHarmonic');
+  if (vibrato > 0 || mask & MASK.vibrato) t.push('vibrato');
+  if (mask & MASK.tremolo) t.push('tremolo');
+  if (tap > 0 || mask & MASK.tap) t.push('tap');
+  if (mask & MASK.accent) t.push('accent');
+  if (bend > 0 || mask & MASK.bend) t.push('bend');
   if (slideTo >= 0) t.push(slideTo > fret ? 'slideUp' : 'slideDown');
   else if (slideUnpitchTo >= 0) t.push('slideOut');
   return t;
@@ -195,6 +215,7 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
   const chordNotes: {
     masks: number[];
     bends: number[];
+    curves: { time: number; step: number }[][];
     slideTo: number[];
     slideUnpitchTo: number[];
     vibrato: number[];
@@ -202,22 +223,25 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
   for (let i = 0; i < cnCount; i++) {
     const masks = [r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32()];
     const bends: number[] = [];
+    const curves: { time: number; step: number }[][] = [];
     for (let s = 0; s < 6; s++) {
       let maxStep = 0;
-      const steps: number[] = [];
+      const pts: { time: number; step: number }[] = [];
       for (let b = 0; b < 32; b++) {
-        r.skip(4); // time
-        steps.push(r.f32());
-        r.skip(4); // unk
+        const time = r.f32();
+        const step = r.f32();
+        r.skip(4); // unk3 (i16), unk4, unk5
+        pts.push({ time, step });
       }
       const used = Math.min(32, Math.max(0, r.i32()));
-      for (let b = 0; b < used; b++) if (steps[b] > maxStep) maxStep = steps[b];
+      for (let b = 0; b < used; b++) if (pts[b].step > maxStep) maxStep = pts[b].step;
       bends.push(maxStep);
+      curves.push(pts.slice(0, used));
     }
     const slideTo = [r.i8(), r.i8(), r.i8(), r.i8(), r.i8(), r.i8()];
     const slideUnpitchTo = [r.i8(), r.i8(), r.i8(), r.i8(), r.i8(), r.i8()];
     const vibrato = [r.i16(), r.i16(), r.i16(), r.i16(), r.i16(), r.i16()];
-    chordNotes.push({ masks, bends, slideTo, slideUnpitchTo, vibrato });
+    chordNotes.push({ masks, bends, curves, slideTo, slideUnpitchTo, vibrato });
   }
 
   // 5. Vocals (60 bytes each: f32 time, i32 note, f32 length, char[48] lyric)
@@ -307,6 +331,7 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
     tap: number;
     vibrato: number;
     maxBend: number;
+    bendPoints: { time: number; step: number }[];
   }
 
   const levels: { d: number; notes: SngNote[] }[] = [];
@@ -337,8 +362,14 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
       const sustain = r.f32();
       const maxBend = r.f32();
       const bc = r.u32();
-      r.skip(bc * 12);
-      notes.push({ time, string, fret, sustain, chordId, chordNotesId, mask, slideTo, slideUnpitchTo, tap, vibrato, maxBend });
+      const bendPoints: { time: number; step: number }[] = [];
+      for (let b = 0; b < bc; b++) {
+        const bt = r.f32();
+        const step = r.f32();
+        r.skip(4); // unk3 (i16), unk4, unk5
+        bendPoints.push({ time: bt, step });
+      }
+      notes.push({ time, string, fret, sustain, chordId, chordNotesId, mask, slideTo, slideUnpitchTo, tap, vibrato, maxBend, bendPoints });
     }
     const pcc = r.u32(); r.skip(pcc * 4);
     const nii1 = r.u32(); r.skip(nii1 * 4);
@@ -398,20 +429,27 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
         const st = cn ? cn.slideTo[s] : -1;
         const su = cn ? cn.slideUnpitchTo[s] : -1;
         const vib = cn ? cn.vibrato[s] : 0;
+        const techniques = techniquesFromMask(m, f, st, su, 0, vib, bend);
+        const curve = (cn?.curves[s] ?? []).map((p) => ({ t: Math.max(0, p.time - n.time), step: p.step }));
         notes.push({
           time: n.time,
           string: s,
           fret: f,
           sustain: n.sustain,
-          techniques: techniquesFromMask(m, f, st, su, 0, vib, bend),
-          bend: bend > 0 ? bend : undefined,
+          techniques,
+          ...bendFromCurve(curve, bend, techniques),
           slideTo: st >= 0 ? st : undefined,
+          linkNext: (m | n.mask) & MASK.parent ? true : undefined,
+          tied: m & MASK.child ? true : undefined,
         });
       }
       if (!notes.length) continue;
       const tech: Technique[] = [];
-      if (n.mask & 0x00000040) tech.push('palmMute');
-      if (n.mask & 0x00001000) tech.push('dead');
+      if (n.mask & MASK.palmMute) tech.push('palmMute');
+      if (n.mask & MASK.frethandMute) tech.push('dead');
+      if (n.mask & MASK.accent) tech.push('accent');
+      // Chord-level techniques apply to every string of the chord (as in the XML importer).
+      for (const nt of notes) for (const k of tech) if (!nt.techniques.includes(k)) nt.techniques.push(k);
       events.push({
         kind: 'chord',
         time: n.time,
@@ -422,15 +460,18 @@ export function songFromSngPayload(buf: Uint8Array, id: string, path: string): S
       });
     } else {
       if (n.string < 0 || n.string >= strings.length || n.fret < 0) continue;
+      const techniques = techniquesFromMask(n.mask, n.fret, n.slideTo, n.slideUnpitchTo, n.tap, n.vibrato, n.maxBend);
       events.push({
         kind: 'note',
         time: n.time,
         string: n.string,
         fret: n.fret,
         sustain: n.sustain,
-        techniques: techniquesFromMask(n.mask, n.fret, n.slideTo, n.slideUnpitchTo, n.tap, n.vibrato, n.maxBend),
-        bend: n.maxBend > 0 ? n.maxBend : undefined,
+        techniques,
+        ...bendFromCurve(n.bendPoints.map((p) => ({ t: Math.max(0, p.time - n.time), step: p.step })), n.maxBend, techniques),
         slideTo: n.slideTo >= 0 ? n.slideTo : undefined,
+        linkNext: n.mask & MASK.parent ? true : undefined,
+        tied: n.mask & MASK.child ? true : undefined,
       });
     }
   }

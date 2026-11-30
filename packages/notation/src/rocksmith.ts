@@ -38,6 +38,29 @@ function techniquesOf(n: XmlNode): Technique[] {
   return t;
 }
 
+/**
+ * Bend fields from Rocksmith bend points (half steps at seconds after the note) and the
+ * note's bend attribute; adds bend / prebend / release to `techniques`. A curve that only
+ * goes below zero is a whammy-bar dip, not a string bend: it keeps its curve (so the
+ * highway can show it) but no bend amount or bend technique.
+ */
+export function bendFromCurve(points: { t: number; step: number }[], bendAttr: number, techniques: Technique[]): Pick<SongNote, 'bend' | 'bendCurve'> {
+  const curve = points.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.step)).sort((x, y) => x.t - y.t);
+  const peak = Math.max(0, ...curve.map((c) => c.step));
+  const dipOnly = curve.length > 0 && peak <= 0 && curve.some((c) => c.step < 0);
+  const bend = dipOnly ? 0 : Math.max(bendAttr > 0 ? bendAttr : 0, peak);
+  if (dipOnly) {
+    const i = techniques.indexOf('bend');
+    if (i >= 0) techniques.splice(i, 1);
+  } else if (curve.length) {
+    if (bend > 0 && !techniques.includes('bend')) techniques.push('bend');
+    // Starts already bent → pre-bend; ends lower than its peak → release.
+    if (curve[0].t < 0.02 && curve[0].step > 0) techniques.push('prebend');
+    if (bend > 0 && curve[curve.length - 1].step < bend - 0.01 && curve.findIndex((c) => c.step >= bend - 0.01) < curve.length - 1) techniques.push('release');
+  }
+  return { bend: bend > 0 ? bend : undefined, bendCurve: curve.length ? curve : undefined };
+}
+
 function noteOf(n: XmlNode): SongNote {
   const a = n.attrs;
   const time = num(a.time);
@@ -47,17 +70,9 @@ function noteOf(n: XmlNode): SongNote {
   const curve = children(child(n, 'bendValues'), 'bendValue')
     .map((b) => ({ t: Math.max(0, num(b.attrs.time) - time), step: num(b.attrs.step) }))
     .sort((x, y) => x.t - y.t);
-  let bend = num(a.bend);
-  if (curve.length) {
-    bend = Math.max(bend, ...curve.map((c) => c.step));
-    if (bend > 0 && !techniques.includes('bend')) techniques.push('bend');
-    // Starts already bent → pre-bend; ends lower than its peak → release.
-    if (curve[0].t < 0.02 && curve[0].step > 0) techniques.push('prebend');
-    if (bend > 0 && curve[curve.length - 1].step < bend - 0.01 && curve.findIndex((c) => c.step >= bend - 0.01) < curve.length - 1) techniques.push('release');
-  }
   return {
     time, string: num(a.string), fret: num(a.fret), sustain: num(a.sustain), techniques,
-    bend: bend > 0 ? bend : undefined, bendCurve: curve.length ? curve : undefined, slideTo: slide >= 0 ? slide : undefined,
+    ...bendFromCurve(curve, num(a.bend), techniques), slideTo: slide >= 0 ? slide : undefined,
     linkNext: a.linkNext === '1' ? true : undefined,
   };
 }
