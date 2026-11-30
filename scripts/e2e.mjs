@@ -850,37 +850,32 @@ test('album art: imported with the song, shown on its Play tile, replaceable', a
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
-test('find on CustomsForge: opens the site in a new tab with the search copied', async (b) => {
+test('find on CustomsForge: opens the CustomsForge results for the search in a new tab', async (b) => {
   const page = await newPage(b);
   const ctx = page.context();
-  await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
   // Never contact the real site from tests.
   await ctx.route('https://ignition4.customsforge.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>stub</body></html>' }));
   await go(page, '/import');
-  await page.getByTestId('customsforge-query').fill('Demo Band Riff');
+  await page.getByTestId('customsforge-query').fill('kill the pain');
   const [tab] = await Promise.all([ctx.waitForEvent('page'), page.getByTestId('customsforge-open').click()]);
   await tab.waitForLoadState();
-  expect(tab.url() === 'https://ignition4.customsforge.com/search/advanced', `opened ${tab.url()}`);
-  expect(await page.evaluate(() => navigator.clipboard.readText()) === 'Demo Band Riff', 'search text copied');
-  await page.getByText('Search copied', { exact: true }).waitFor();
-  expect(await page.evaluate(() => window.opener === null), 'app keeps no link to the new tab');
+  expect(tab.url() === 'https://ignition4.customsforge.com/search/advanced?query=kill+the+pain', `opened ${tab.url()}`);
+  expect(await tab.evaluate(() => window.opener === null), 'the new tab has no link back to the app');
   await tab.close();
-  // Enter in the box does the same.
-  await page.getByTestId('customsforge-query').fill('Another Song');
+  // Enter in the box does the same; special characters are encoded.
+  await page.getByTestId('customsforge-query').fill('AC/DC & Co');
   const [tab2] = await Promise.all([ctx.waitForEvent('page'), page.getByTestId('customsforge-query').press('Enter')]);
-  expect(tab2.url().startsWith('https://ignition4.customsforge.com/search/advanced'));
+  expect(tab2.url() === 'https://ignition4.customsforge.com/search/advanced?query=AC%2FDC+%26+Co', `opened ${tab2.url()}`);
   await tab2.close();
-  // Play setup: link for an imported song carries artist and title.
+  // Play setup: the link for an imported song searches for its artist and title.
   await importFiles(page, [{ name: 'demo_lead.xml', mimeType: 'text/xml', buffer: Buffer.from(arrangementXml('Lead')) }]);
   await page.getByTestId('import-preview').waitFor({ timeout: 20000 });
   await page.getByTestId('import-save').click();
   await page.getByTestId('import-open-play').click();
   const link = page.getByTestId('play-customsforge');
+  const href = await link.getAttribute('href');
+  expect(/^https:\/\/ignition4\.customsforge\.com\/search\/advanced\?query=.*Demo\+Riff/.test(href), `artist and title in the search (${href})`);
   expect((await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')).includes('noopener'), 'safe new-tab link');
-  const [tab3] = await Promise.all([ctx.waitForEvent('page'), link.click()]);
-  await tab3.close();
-  const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(/Demo Riff/.test(copied), `artist and title copied (${copied})`);
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
