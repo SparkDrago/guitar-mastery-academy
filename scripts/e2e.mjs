@@ -728,6 +728,24 @@ test('importer: loose XML + WAV files, duplicate detection, Play mode run', asyn
   expect(page.errors.length === 0, page.errors.join('\n'));
 });
 
+test('play mode: a chart whose first section starts late still plays from the top', async (b) => {
+  const page = await newPage(b);
+  // First section at 4 s, first notes at 2 s: the run must start at 0:00, not jump to the section.
+  const late = demoXml.replace('<section name="riff" number="1" startTime="0.000"/>', '<section name="riff" number="1" startTime="4.000"/>').replace('<title>Demo Riff in A Minor</title>', '<title>Late Start</title>');
+  await importFiles(page, { name: 'late_lead.xml', mimeType: 'text/xml', buffer: Buffer.from(late) });
+  await page.getByTestId('import-preview').waitFor({ timeout: 20000 });
+  await page.getByTestId('import-save').click();
+  await page.getByTestId('import-open-play').click();
+  await page.getByTestId('play-setup').waitFor();
+  const sw = page.getByRole('switch', { name: 'Score with the microphone' });
+  if ((await sw.getAttribute('aria-checked')) === 'true') await sw.click();
+  await page.getByTestId('play-start').click();
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid=play-stage]')?.dataset.songTime) > 0, null, { timeout: 8000 });
+  const t = Number(await page.getByTestId('play-stage').getAttribute('data-song-time'));
+  expect(t < 1, `run starts at the top of the song, before the first notes (t=${t})`);
+  expect(page.errors.length === 0, page.errors.join('\n'));
+});
+
 test('wwise .wem audio: IMA ADPCM converts on import, PCM attaches in Play mode, Vorbis is explained', async (b) => {
   const { encodeWwiseIma, wem } = await import('../tests/helpers/wem-builder.ts');
   const { riffWave } = await import('../tests/helpers/psarc-builder.ts');

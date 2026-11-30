@@ -451,9 +451,11 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
   const lyricLines = useMemo(() => (opts.showLyrics ? buildLyricLines(song.lyrics) : []), [song.lyrics, opts.showLyrics]);
   const range = useMemo(() => {
     const a = song.sections[opts.fromSection], b = song.sections[opts.toSection];
-    const from = song.sections.length > 1 && a ? a.start : 0;
+    const from = song.sections.length > 1 && a && opts.fromSection > 0 ? a.start : 0;
     const to = song.sections.length > 1 && b ? b.end : song.duration;
-    return { from, to, partial: song.sections.length > 1 && (opts.fromSection > 0 || opts.toSection < song.sections.length - 1) };
+    // From the first section = from the top: charts often place their first section just before
+    // the first note, which would skip the intro of the recording.
+    return { from, to, fromTop: opts.fromSection === 0 || song.sections.length <= 1, partial: song.sections.length > 1 && (opts.fromSection > 0 || opts.toSection < song.sections.length - 1) };
   }, [song, opts.fromSection, opts.toSection]);
   const lat = useMemo(() => { try { return Number(localStorage.getItem('gma.latencyMs') ?? 0) / 1000; } catch { return 0; } }, []);
 
@@ -500,8 +502,9 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
   const begin = (at: number) => {
     const st = r.current;
     const c = getContext();
-    const lead = Math.max(0, Math.min(2, at)) ; // up to 2 s of pre-roll before the section
-    const startAt = Math.max(0, at - lead);
+    const lead = Math.max(0, Math.min(2, at)); // up to 2 s of pre-roll before a later section
+    // From the top: the start of the recording (chart time = recording time + offset), else 0.
+    const startAt = range.fromTop ? (st.audioEl ? Math.min(0, offset) : 0) : Math.max(0, at - lead);
     if (st.audioEl) { st.audioEl.currentTime = Math.max(0, startAt - offset); void st.audioEl.play(); }
     st.base = startAt;
     st.t0 = c.currentTime + 0.05;
@@ -691,7 +694,7 @@ function Stage({ song, audio, offset, opts, source, bpm, onExit }: { song: PlayS
   const nextLine = activeLyricIdx >= 0 && activeLyricIdx + 1 < lyricLines.length ? lyricLines[activeLyricIdx + 1] : null;
 
   return (
-    <div className="-mx-4 -mt-7 sm:-mx-8" data-testid="play-stage">
+    <div className="-mx-4 -mt-7 sm:-mx-8" data-testid="play-stage" data-song-time={hud.t.toFixed(2)}>
       <div ref={wrap} data-stage className="relative overflow-hidden bg-[#120f26]" style={{ height: "min(74vh, 700px)" }}>
         <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-label={`Note highway for ${song.title}`} role="img" data-testid="play-canvas" />
         {/* HUD */}
