@@ -8,7 +8,7 @@
     "start": "node server.mjs"
   },
   "dependencies": {
-    "audify": "^1.10.2",
+    "audify": "^1.10.1",
     "ws": "^8.18.0"
   }
 }
