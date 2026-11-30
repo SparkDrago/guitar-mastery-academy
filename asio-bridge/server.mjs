@@ -1,5 +1,8 @@
 import { WebSocketServer } from 'ws';
-import { RtAudio, RtAudioApi, RtAudioFormat } from 'audify';
+// audify is CommonJS and builds its exports with a spread, so Node can't see named exports: use the default import.
+import audify from 'audify';
+
+const { RtAudio, RtAudioApi, RtAudioFormat } = audify;
 
 const PORT = Number(process.env.PORT ?? 4174);
 const HOST = '127.0.0.1';
